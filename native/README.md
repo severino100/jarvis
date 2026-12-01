@@ -49,7 +49,7 @@ O `jarvis.exe` não precisa de nada ao lado: os guias genéricos (`docs/preparac
 
 A voz fica em `%LOCALAPPDATA%\Jarvis\vendor` (local, para os ~600 MB não irem no perfil móvel do Windows).
 
-As regras da conversa estão em `../docs/persona*.md` (entram no executável com `include_str!`; ao mudá-las, recompila): `persona.md` e `persona-gemini.md` para o modo dev, `persona-rh.md` e `persona-rh-gemini.md` para o modo RH, `persona-geral.md` para a conversa livre.
+As regras da conversa estão em `../docs/persona*.md` (entram no executável com `include_str!`; ao mudá-las, recompila): `persona.md` e `persona-gemini.md` para o modo dev, `persona-geral.md` para a conversa livre. As regras do modo RH não estão no executável: vêm do pacote de equipa (`rh`, `rh_gemini` e `rh_codex` em `[guides]` do `jarvis.toml`); sem pacote com elas, o Jarvis avisa que faltam.
 
 ## Modos
 
