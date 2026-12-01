@@ -331,6 +331,12 @@ pub fn view(ui: &mut Ui, acc: Accent, voice_ready: (bool, bool)) -> bool {
             ui.end_row();
             mic_picker(ui, &mut s.mic, acc);
         });
+        row(ui, "Duas palmas", "Duas palmas abrem a voz, com o Jarvis na bandeja. O microfone só mede o volume de cada 10 ms enquanto não há conversa: não grava nem envia nada. O Windows mostra o ícone do microfone em uso.", |ui| {
+            ui.checkbox(&mut s.claps, "Abrir a voz com duas palmas");
+            ui.end_row();
+            ui.label(RichText::new("Cidade do tempo").color(theme::MUTED));
+            ui.add(egui::TextEdit::singleline(&mut s.city).hint_text("Lisboa").desired_width(160.0));
+        });
     });
     ui.add_space(10.0);
     ui_kit::hud_panel(ui, acc, false, |ui| {
@@ -368,7 +374,7 @@ pub fn view(ui: &mut Ui, acc: Accent, voice_ready: (bool, bool)) -> bool {
             }
         });
     });
-    if s.accent != before.accent || s.ui_scale != before.ui_scale || s.poll_minutes != before.poll_minutes || s.notify != before.notify || s.inform_chat != before.inform_chat || s.meeting_reminder != before.meeting_reminder || s.model != before.model || s.claude_model != before.claude_model || s.agy_model != before.agy_model || s.codex_model != before.codex_model || s.fallback != before.fallback || s.implement_model != before.implement_model || s.startup_sound != before.startup_sound || s.startup_sound_file != before.startup_sound_file || s.music_links != before.music_links || s.mic != before.mic {
+    if s.accent != before.accent || s.ui_scale != before.ui_scale || s.poll_minutes != before.poll_minutes || s.notify != before.notify || s.inform_chat != before.inform_chat || s.meeting_reminder != before.meeting_reminder || s.model != before.model || s.claude_model != before.claude_model || s.agy_model != before.agy_model || s.codex_model != before.codex_model || s.fallback != before.fallback || s.implement_model != before.implement_model || s.startup_sound != before.startup_sound || s.startup_sound_file != before.startup_sound_file || s.music_links != before.music_links || s.mic != before.mic || s.claps != before.claps || s.city != before.city {
         settings::update(|x| *x = s);
     }
     look
@@ -627,6 +633,232 @@ fn mine_panel(ui: &mut Ui, acc: Accent) {
                     }
                     if button(ui, "Abrir a pasta \"eu\"", false, acc).on_hover_text("Instruções, memória e skills, em ficheiros de texto").clicked() {
                         crate::brain::open(&eu::ensure().to_string_lossy());
+                    }
+                });
+            });
+        });
+    });
+}
+
+/// The text being written in "Os meus modelos" and in "As minhas checklists": (name, text).
+static TEMPLATE: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+static CHECKLIST: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+
+/// "O meu processo" (its own entry in the menu, rh mode): the stages, the Excel, the criteria, the follow-ups and the
+/// templates, all edited by the person (or by asking in a conversation). Saved in %APPDATA%\Jarvis\eu (processo.json
+/// and modelos\).
+pub fn process_view(ui: &mut Ui, acc: Accent) {
+    use crate::processo::{self, FIELDS};
+    use std::{collections::BTreeMap, sync::Mutex};
+    /// The text being edited per field (None: not loaded yet), the template being written (name, text) and when it
+    /// was last saved.
+    type Fields = BTreeMap<&'static str, String>;
+    static DRAFT: Mutex<Option<(Fields, Fields)>> = Mutex::new(None);
+    // (the texts being written live at module level: notes_panel is a function of its own)
+    static SAVED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+    // On screen the lists go one per line; `processo::set` takes both forms.
+    let saved = |key: &str| -> String {
+        let t = processo::get(&processo::load(), key);
+        match key {
+            "fases" => t.replace(" > ", "\n"),
+            "colunas" => t.replace("; ", "\n"),
+            _ => t,
+        }
+    };
+    if let Some(err) = processo::problem() {
+        ui.label(RichText::new(format!("O ficheiro processo.json tem um erro e está a ser ignorado ({err}). Se guardares aqui, o antigo fica em processo.com-erro.json.")).color(theme::AMBER));
+        ui.add_space(8.0);
+    }
+    let mut guard = DRAFT.lock().unwrap();
+    let (draft, base) = guard.get_or_insert_with(|| {
+        let m: BTreeMap<&'static str, String> = FIELDS.iter().map(|(k, _)| (*k, saved(k))).collect();
+        (m.clone(), m)
+    });
+    // Untouched: follow the file, so what a conversation saved ("acrescenta a fase…") shows up here too.
+    let changed = draft != base;
+    if !changed {
+        let now: BTreeMap<&'static str, String> = FIELDS.iter().map(|(k, _)| (*k, saved(k))).collect();
+        if now != *base {
+            *draft = now.clone();
+            *base = now;
+        }
+    }
+
+    ui_kit::hud_panel(ui, acc, false, |ui| {
+        row(ui, "Deixa o Jarvis perguntar", "Nada aqui é fixo. Também podes dizer-lhe numa conversa (\"acrescenta a fase Referências\") e ele atualiza isto. Fica só neste PC.", |ui| {
+            ui.vertical(|ui| {
+                if button(ui, "Fazer a entrevista", true, acc).on_hover_text("O Jarvis pergunta, uma coisa de cada vez, e guarda as tuas respostas aqui").clicked() {
+                    crate::app::post(crate::app::AppEvent::ProcessInterview);
+                }
+                ui.label(RichText::new("Demora uns minutos. Podes repeti-la quando o processo mudar.").small().color(theme::MUTED));
+            });
+        });
+        row(ui, "Fases", "Uma por linha, pela ordem do processo. Um candidato passa de uma para a seguinte.", |ui| {
+            ui.vertical(|ui| {
+                let t = draft.get_mut("fases").unwrap();
+                ui.add(egui::TextEdit::multiline(t).hint_text("Agendamento\nEntrevista\nProposta…").desired_rows(6).desired_width(f32::INFINITY));
+                if button(ui, "Usar as fases sugeridas", false, acc).on_hover_text("Um ponto de partida com cliente (NDA, teste, aprovações); depois mudas o que quiseres").clicked() {
+                    *t = processo::SUGGESTED_STAGES.join("\n");
+                }
+            });
+        });
+        row(ui, "Rejeitado", "O nome da fase de quem não segue, que pode vir de qualquer fase. O caminho curto é, por exemplo, quem é rejeitado logo a seguir à primeira entrevista.", |ui| {
+            ui.vertical(|ui| {
+                ui.add(egui::TextEdit::singleline(draft.get_mut("rejeicao").unwrap()).hint_text("Rejeitado").desired_width(260.0));
+                ui.add(egui::TextEdit::singleline(draft.get_mut("caminho_curto").unwrap()).hint_text("Caminho curto: Agendamento, Entrevista, Rejeitado").desired_width(f32::INFINITY));
+            });
+        });
+        row(ui, "O meu Excel", "O ficheiro onde guardas os candidatos e o que é cada coluna (uma por linha, \"o que=Coluna\", por exemplo nome=Nome). O Jarvis lê o que lhe mostrares; só propõe linhas se ligares abaixo, e tu aprovas sempre.", |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(draft.get_mut("excel").unwrap()).hint_text("Caminho do ficheiro").desired_width((ui.available_width() - 110.0).max(160.0)));
+                    if button(ui, "Escolher…", false, acc).clicked() {
+                        if let Some(f) = rfd::FileDialog::new().set_title("O teu Excel de candidatos").add_filter("Excel ou CSV", &["xlsx", "xlsm", "xls", "csv"]).pick_file() {
+                            *draft.get_mut("excel").unwrap() = f.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                ui.add(egui::TextEdit::multiline(draft.get_mut("colunas").unwrap()).hint_text("nome=Nome\nlinkedin=LinkedIn\ncontacto=Data de contacto\nentrevista=Data da entrevista\nsituacao=Ponto de situação").desired_rows(5).desired_width(f32::INFINITY));
+                let on = draft.get("excel_escrita").is_some_and(|v| v == "sim");
+                let mut now = on;
+                if ui.checkbox(&mut now, "O Jarvis pode propor a linha do Excel (eu aprovo e colo)").changed() {
+                    draft.insert("excel_escrita", (if now { "sim" } else { "nao" }).to_owned());
+                }
+            });
+        });
+        row(ui, "O que elimina um perfil", "Os teus critérios de hard e soft skills, pelas tuas palavras. O Jarvis avalia pelo que escreveres aqui e pelo que a vaga pede, e explica sempre porquê.", |ui| {
+            ui.add(egui::TextEdit::multiline(draft.get_mut("criterios").unwrap()).hint_text("Por exemplo: Sem inglês fluente. Menos de 3 anos de experiência na área. Sem disponibilidade para o regime híbrido.").desired_rows(5).desired_width(f32::INFINITY));
+        });
+        row(ui, "Lembrar de quem não respondeu", "Ao fim de quantos dias sem resposta o Jarvis te lembra, separados por vírgulas (por exemplo 3, 7).", |ui| {
+            ui.add(egui::TextEdit::singleline(draft.get_mut("seguimentos").unwrap()).hint_text("3, 7").desired_width(160.0));
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(changed, |ui| button(ui, "Guardar o meu processo", true, acc)).inner.clicked() {
+                let mut p = processo::load();
+                for (k, _) in FIELDS {
+                    if let Some(v) = draft.get(k) {
+                        processo::set(&mut p, k, v);
+                    }
+                }
+                processo::save(&p);
+                *base = draft.clone();
+                *SAVED.lock().unwrap() = Some(std::time::Instant::now());
+            }
+            if changed && button(ui, "Desfazer alterações", false, acc).clicked() {
+                *draft = base.clone();
+            }
+            if SAVED.lock().unwrap().is_some_and(|t| t.elapsed().as_secs() < 4) {
+                ui.label(RichText::new("Guardado. Conta a partir da próxima mensagem.").color(theme::GREEN));
+            }
+        });
+    });
+    drop(guard);
+    ui.add_space(10.0);
+
+    notes_panel(
+        ui,
+        acc,
+        processo::Kind::Template,
+        &TEMPLATE,
+        "Os meus modelos",
+        "Emails e mensagens que escreves vezes sem conta (convite, proposta, NDA, teste, rejeição, seguro…). Cola o texto e dá-lhe um nome: quando pedires uma destas mensagens, o Jarvis parte do teu modelo e muda só o que for preciso.",
+        ("Nome do modelo (por exemplo: convite entrevista)", "Cola aqui o texto do modelo. Podes deixar espaços como [nome] e [vaga]."),
+        ("Guardar modelo", "Abrir a pasta dos modelos", "Ainda nenhum modelo.", "Põe o modelo aqui em baixo para o mudares"),
+    );
+    ui.add_space(10.0);
+    notes_panel(
+        ui,
+        acc,
+        processo::Kind::Checklist,
+        &CHECKLIST,
+        "As minhas checklists",
+        "Os passos de cada tarefa administrativa que fazes (onboarding, offboarding, medicina do trabalho, seguro, timesheets, encomendas, faturas…), um por linha. Quando pedires uma destas tarefas, o Jarvis segue a tua checklist, calcula as datas e prepara os emails em rascunho. Se não tens uma, pede-lhe que a escreva contigo.",
+        ("Nome da tarefa (por exemplo: onboarding)", "Um passo por linha. Podes dizer quem faz e quando: \"Pedir acessos ao IT (3 dias antes)\"."),
+        ("Guardar checklist", "Abrir a pasta das checklists", "Ainda nenhuma checklist.", "Põe a checklist aqui em baixo para a mudares"),
+    );
+    ui.add_space(10.0);
+    ui_kit::hud_panel(ui, acc, false, |ui| {
+        row(ui, "Os meus lembretes", "O Jarvis avisa-te no dia (com uma notificação) enquanto estiver aberto; se o dia passou com ele fechado, avisa assim que abrires. Pede-lhe na conversa: \"lembra-me a 12 de janeiro de pedir o portátil ao IT\".", |ui| {
+            ui.vertical(|ui| {
+                let list = crate::processo::reminders();
+                if list.is_empty() {
+                    ui.label(RichText::new("Ainda nenhum lembrete.").color(theme::MUTED));
+                }
+                let mut remove = None;
+                for (i, r) in list.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui_kit::diamond(ui, !r.told, acc.main, 3.5);
+                        ui.label(RichText::new(&r.date).monospace().color(if r.told { theme::FAINT } else { acc.light }));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if button(ui, "Apagar", false, acc).clicked() {
+                                remove = Some(i);
+                            }
+                            ui.add(egui::Label::new(RichText::new(&r.text).small().color(theme::MUTED)).truncate());
+                        });
+                    });
+                }
+                if let Some(i) = remove {
+                    crate::processo::delete_reminder(i);
+                }
+            });
+        });
+    });
+}
+
+/// A list of texts the person keeps (email templates, administrative checklists): the ones saved, with Editar and
+/// Apagar, and a place to write or paste a new one. Each is a .md in the personal folder.
+#[allow(clippy::too_many_arguments)]
+fn notes_panel(
+    ui: &mut Ui,
+    acc: Accent,
+    kind: crate::processo::Kind,
+    state: &std::sync::Mutex<(String, String)>,
+    title: &str,
+    about: &str,
+    (name_hint, body_hint): (&str, &str),
+    (save_label, folder_label, none_label, edit_hint): (&str, &str, &str, &str),
+) {
+    use crate::processo;
+    ui_kit::hud_panel(ui, acc, false, |ui| {
+        row(ui, title, about, |ui| {
+            ui.vertical(|ui| {
+                let list = processo::notes(kind);
+                if list.is_empty() {
+                    ui.label(RichText::new(none_label).color(theme::MUTED));
+                }
+                let mut remove = None;
+                for (name, body) in &list {
+                    ui.horizontal(|ui| {
+                        ui_kit::diamond(ui, true, acc.main, 3.5);
+                        ui.label(RichText::new(name).monospace().color(acc.light));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if button(ui, "Apagar", false, acc).clicked() {
+                                remove = Some(name.clone());
+                            }
+                            if button(ui, "Editar", false, acc).on_hover_text(edit_hint).clicked() {
+                                *state.lock().unwrap() = (name.clone(), body.trim().to_owned());
+                            }
+                            let first = body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+                            ui.add(egui::Label::new(RichText::new(first).small().color(theme::MUTED)).truncate());
+                        });
+                    });
+                }
+                if let Some(n) = remove {
+                    processo::remove_note(kind, &n);
+                }
+                ui.add_space(6.0);
+                let mut t = state.lock().unwrap();
+                ui.add(egui::TextEdit::singleline(&mut t.0).hint_text(name_hint).desired_width(320.0));
+                ui.add(egui::TextEdit::multiline(&mut t.1).hint_text(body_hint).desired_rows(6).desired_width(f32::INFINITY));
+                ui.horizontal(|ui| {
+                    if button(ui, save_label, true, acc).clicked() && processo::save_note(kind, &t.0, &t.1) {
+                        *t = (String::new(), String::new());
+                    }
+                    if button(ui, folder_label, false, acc).clicked() {
+                        let _ = std::fs::create_dir_all(kind.dir());
+                        crate::brain::open(&kind.dir().to_string_lossy());
                     }
                 });
             });

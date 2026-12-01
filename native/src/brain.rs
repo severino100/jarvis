@@ -173,7 +173,7 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_default()
 }
 
-fn claude_exe() -> PathBuf {
+pub(crate) fn claude_exe() -> PathBuf {
     let p = home().join(".local").join("bin").join("claude.exe");
     if p.exists() {
         return p;
@@ -945,7 +945,29 @@ pub fn read_marks(text: &str) -> (bool, Option<String>) {
 
 pub fn strip_marks(text: &str) -> String {
     let text = skill_re().replace_all(text, "");
+    let text = process_re().replace_all(&text, "");
+    let text = excel_re().replace_all(&text, "");
     mark_re().replace_all(&text, "").trim_end().to_owned()
+}
+
+fn process_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[\[PROCESSO:\s*([^\]\n|]+)\|([^\]\n]*)\]\]").unwrap())
+}
+
+fn excel_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[\[EXCEL:\s*([^\]\n|]+)\|([^\]\n]*)\]\]").unwrap())
+}
+
+/// The changes to the person's Excel the reply proposed ([[EXCEL: quem | o que=valor; …]] lines).
+pub fn read_excel_edits(text: &str) -> Vec<crate::xlsx_edit::Edit> {
+    excel_re().captures_iter(text).filter_map(|c| crate::xlsx_edit::parse(&c[1], &c[2])).collect()
+}
+
+/// The fields of "O meu processo" the reply asked to save ([[PROCESSO: chave | valor]] lines): (key, value).
+pub fn read_process(text: &str) -> Vec<(String, String)> {
+    process_re().captures_iter(text).map(|c| (c[1].trim().to_owned(), c[2].trim().to_owned())).filter(|(k, _)| !k.is_empty()).collect()
 }
 
 /// A personal shortcut the reply asked Jarvis to create: [[SKILL: nome | quando usar]] instructions [[/SKILL]].

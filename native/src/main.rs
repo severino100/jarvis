@@ -7,7 +7,9 @@ mod pack_kpi;
 mod pack_tab;
 mod pack_table;
 mod app;
+mod assist;
 mod azdo;
+mod clap;
 mod cleanup;
 mod dashboard;
 mod events;
@@ -31,6 +33,8 @@ mod views;
 mod settings;
 mod profile;
 mod eu;
+mod processo;
+mod xlsx_edit;
 mod welcome;
 mod theme;
 mod update;
@@ -151,6 +155,10 @@ fn main() -> eframe::Result {
         println!("{:?}", voice::mic_test());
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--clap-test") {
+        println!("{:?}", clap::test());
+        return Ok(());
+    }
     // Dev aid: `jarvis --compact-test` runs a tiny conversation on Haiku, continues it in a new session from a summary,
     // and checks the new session still knows what was said.
     if args.get(1).map(String::as_str) == Some("--compact-test") {
@@ -216,6 +224,12 @@ fn main() -> eframe::Result {
         // Same as a conversation: [[LEMBRAR: …]] goes to memoria.md.
         for rule in brain::read_remember(&said).iter().filter_map(|r| eu::remember(r)) {
             println!("Guardei em {}: {}", eu::memory_file().display(), rule.text);
+        }
+        for (k, v) in brain::read_process(&said) {
+            match processo::apply(&k, &v) {
+                Some(c) => println!("Guardei no processo: {}", c.text),
+                None => println!("Processo: valor inválido para {k}: {v}"),
+            }
         }
         for s in brain::read_skills(&said) {
             if let Some((slug, replaced)) = eu::save_skill(&s.name, &s.about, &s.body) {

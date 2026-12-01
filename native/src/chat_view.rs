@@ -31,6 +31,11 @@ pub enum Action {
     Forget(String, String),
     /// "Desfazer" on a personal command the Jarvis created: conversation, message
     UndoSkill(String, String),
+    /// "Desfazer" on a field of "O meu processo" the Jarvis saved: conversation, message
+    UndoProcess(String, String),
+    /// "Aplicar" / "Ignorar" on a proposed change to the Excel: conversation, message
+    ApplyExcel(String, String),
+    IgnoreExcel(String, String),
     /// "Começar de novo" in the Jarvis page: a new free conversation (the old one stays in Chat).
     FreshJarvis,
     /// The microphone button of a free conversation: talk in this conversation (or stop talking).
@@ -316,7 +321,48 @@ fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) 
                 }
             });
         }
-        "skill-undone" => {
+        "processo" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, true, acc.main, 3.5);
+                ui.add(egui::Label::new(RichText::new(format!("Guardei no teu processo — {}", m.text)).size(12.5).color(theme::MUTED)).wrap());
+                if ui.add(egui::Label::new(RichText::new("Desfazer").size(12.5).underline().color(acc.light)).sense(Sense::click())).on_hover_text("Volta ao que estava (o menu O meu processo)").clicked() {
+                    acts.push(Action::UndoProcess(c.id.clone(), m.id.clone()));
+                }
+            });
+        }
+        "excel" => {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui_kit::diamond(ui, true, acc.main, 3.5);
+                    ui.add(egui::Label::new(RichText::new(format!("Proponho mudar o teu Excel — {}", m.text)).size(12.5).color(theme::MUTED)).wrap());
+                });
+                if let Some(why) = &m.replaced {
+                    ui.label(RichText::new(why).size(12.5).color(theme::AMBER));
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Label::new(RichText::new("Aplicar").size(12.5).underline().color(acc.light)).sense(Sense::click())).on_hover_text("Escreve no Excel (com cópia do ficheiro antes)").clicked() {
+                        acts.push(Action::ApplyExcel(c.id.clone(), m.id.clone()));
+                    }
+                    if ui.add(egui::Label::new(RichText::new("Ignorar").size(12.5).underline().color(theme::FAINT)).sense(Sense::click())).clicked() {
+                        acts.push(Action::IgnoreExcel(c.id.clone(), m.id.clone()));
+                    }
+                });
+            });
+        }
+        "excel-done" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, true, acc.main, 3.5);
+                ui.add(egui::Label::new(RichText::new(format!("{} — {}", m.replaced.as_deref().unwrap_or("Escrevi no Excel."), m.text)).size(12.5).color(theme::MUTED)).wrap());
+            });
+        }
+        "excel-ignored" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, false, theme::FAINT, 3.5);
+                ui.label(RichText::new("Ignorado:").size(12.5).color(theme::FAINT));
+                ui.add(egui::Label::new(RichText::new(&m.text).size(12.5).strikethrough().color(theme::FAINT)).wrap());
+            });
+        }
+        "skill-undone" | "processo-undone" => {
             ui.horizontal_wrapped(|ui| {
                 ui_kit::diamond(ui, false, theme::FAINT, 3.5);
                 ui.label(RichText::new("Desfeito:").size(12.5).color(theme::FAINT));

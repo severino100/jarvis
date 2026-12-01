@@ -27,6 +27,44 @@ Consequências para o desenho:
 - **Cada pessoa escolhe o que vê.** O que aparece no Hoje (respostas, vagas, agenda, tarefas, música) e que ecrãs ficam no menu é escolha de cada uma.
 - **Também serve para o resto do trabalho.** Escrever um email difícil, resumir uma reunião, preparar uma avaliação de desempenho, rever uma política interna: é um assistente geral, com o recrutamento como especialidade.
 
+## Tudo configurável por cada pessoa
+
+O Jarvis de RH é uma ferramenta que cada pessoa configura, não um processo fixo. O pacote da equipa traz **valores por omissão**; a configuração pessoal sobrepõe-se. Só as regras de RGPD e de "nada sai sem confirmação" não se mudam.
+
+| O quê | Exemplo | Como muda |
+| --- | --- | --- |
+| **Fases do pipeline** | agendamento, entrevista, proposta, aceite, NDA, teste, aprovação do cliente, contratado, rejeitado; e o caminho curto (agendamento, entrevista, rejeitado) | Pede ao Jarvis ("acrescenta a fase *Referências*") ou edita no ecrã |
+| **O Excel** | caminho do ficheiro, que coluna é o quê, que fases se escrevem lá | Escolhe o ficheiro e associa as colunas |
+| **Critérios eliminatórios** | hard e soft skills, gerais ou por vaga | Cola ou dita; ficam guardados por vaga |
+| **Modelos de email e InMail** | proposta, NDA, teste, rejeição, seguro de saúde | Cola o documento que já tem; edita quando quiser |
+| **Seguimentos** | dias sem resposta até lembrar, por fase | Um número por fase |
+| **O que o Jarvis pode fazer sozinho** | por omissão nada: tudo passa por aprovação | Por tipo de ação (rascunhar, preencher o Excel, enviar); enviar nunca sem "sim" |
+| **Tarefas administrativas** | medicina do trabalho, timesheets, encomendas, faturas, seguros, onboarding, offboarding | Cria as suas checklists e atalhos |
+
+### Onde fica guardado
+
+Na pasta pessoal (`%APPDATA%\Jarvis\eu\`), ao lado de `instrucoes.md` e `memoria.md`: um `processo.json` (fases, colunas do Excel, seguimentos, permissões) e uma pasta `modelos\` (emails e InMails). A IA lê-os em todas as conversas, e as skills (avaliar perfil, pesquisa do Recruiter, contactar candidato) usam esta configuração em vez de valores fixos.
+
+### Ecrã "O meu processo"
+
+Entrada própria no menu (só com o modo RH): fases, Excel (ficheiro e colunas), modelos, seguimentos e o que o Jarvis pode fazer sozinho. Tudo também se pede por conversa; a IA diz "Guardei: …" com Desfazer, como já faz com a memória.
+
+### Entrevista inicial
+
+As perguntas de levantamento viram o **primeiro arranque do modo RH**: o próprio Jarvis pergunta, uma a uma, e guarda as respostas como configuração.
+
+1. Como é o teu dia e que tarefas se repetem? (propõe checklists)
+2. Qual é o teu Excel? Escolhe o ficheiro e associa as colunas.
+3. Que versão do LinkedIn usas e como pesquisas?
+4. Como recebes a vaga (PDF do cliente, email) e que critérios eliminam um perfil?
+5. Que fases tem o teu processo, incluindo o caminho curto de rejeição?
+6. Cola os teus modelos de email (proposta, NDA, teste, rejeição, seguro).
+7. Quem recebe as respostas dos candidatos? É a tua caixa ou a de outra pessoa?
+8. O que podes deixar o Jarvis fazer sozinho, o que só rascunha, e o que nunca faz?
+9. Que acessos autorizas (email, calendário, Excel)?
+
+Repete-se ou ajusta-se quando o processo mudar ("refaz a entrevista do meu processo").
+
 ### O que isto pede a mais
 
 - **Uma persona geral de RH** (`docs/persona-rh.md`), diferente da de dev: assistente pessoal, não "só análise e preparação"; propõe e escreve, mas não envia nem apaga sem confirmação.
@@ -35,9 +73,13 @@ Consequências para o desenho:
 
 ## Ponto de partida
 
-- **Não há ATS** (*Applicant Tracking System*: o programa de RH onde ficam vagas e candidatos). Hoje as vagas vivem em Excel, em emails e no LinkedIn Recruiter. O Jarvis passa a fazer esse papel, numa versão simples.
-- **Há licença de LinkedIn Recruiter.**
-- **Contactos por LinkedIn (InMail) e por email.**
+- **Não há ATS** (*Applicant Tracking System*: o programa de RH onde ficam vagas e candidatos). Hoje as vagas vivem em Excel, em emails e no LinkedIn Recruiter.
+- **O Excel é a fonte de verdade.** Há um único ficheiro, numa pasta do Teams, com nome, LinkedIn, data de contacto, data da entrevista e ponto de situação. O Jarvis lê-o e, com aprovação, escreve nele; não cria uma base de dados paralela. Os candidatos acompanham-se hoje também num caderno em papel.
+- **Há licença de LinkedIn Recruiter.** Os filtros mudam por vaga.
+- **A vaga chega por PDF** enviado pelo cliente. Já se usa IA para alinhar o perfil com a descrição, com critérios eliminatórios de hard e soft skills.
+- **Há clientes externos** no processo: o teste e as entrevistas finais passam por eles.
+- **Contactos por LinkedIn (InMail) e por email (Outlook).** As respostas dos candidatos podem chegar a colegas (Sara, Ana) e não a quem contactou.
+- **Trabalho de RH além do recrutamento:** medicina do trabalho, timesheets, atualização de documentos, encomendas, faturas, seguros, onboarding e offboarding.
 - **Dados locais em cada PC**, para já.
 - **Utilizadores:** a equipa de RH. O processo é partilhado; os dados, para já, não.
 
@@ -119,9 +161,11 @@ pedido → vaga → descrição da vaga → pesquisa → avaliação → contact
 | **Contactos** | Quem foi contactado, quando, por que canal, com que mensagem e o estado; filtros por dia, vaga e canal |
 | **Estatísticas** | Taxa de resposta por vaga, por canal e por mensagem; tempo até à resposta; conversão entre fases; tempo até contratar; de onde vêm os contratados |
 
-## Dados (locais)
+## Dados
 
-Ficheiro `%APPDATA%\Jarvis\recrutamento.json`, gravado como os outros (`tasks.json`, `chats-native.json`).
+**Se a pessoa já tem um Excel, esse é o registo.** O Jarvis lê as linhas e propõe alterações (nova linha depois de um contacto, novo ponto de situação); a pessoa aprova e o Jarvis escreve. Quando não há Excel, usa o ficheiro local abaixo. O ficheiro do Teams só se escreve diretamente se estiver sincronizado no PC; senão o Jarvis mostra a linha para colar.
+
+Ficheiro local `%APPDATA%\Jarvis\recrutamento.json`, gravado como os outros (`tasks.json`, `chats-native.json`).
 
 ```
 Vaga        id, título, equipa, pedida_por, pedido (id do email), descrição, critérios, faixa salarial,
@@ -143,7 +187,7 @@ As estatísticas calculam-se a partir de `Contacto` e de `Candidatura`; não se 
 
 ## Importar o que existe hoje
 
-- **Excel:** importar as vagas e os candidatos que já estão em folhas de cálculo. Na primeira importação a pessoa escolhe que coluna é o quê; o mapeamento fica guardado. Crate `calamine` para ler `.xlsx`.
+- **Excel:** ligar ao ficheiro que a pessoa já usa. A pessoa escolhe o ficheiro e que coluna é o quê (`processo.json`). ✅ O Jarvis lê a primeira folha (`.xlsx`, `.xls`, `.csv`, com `calamine`) em cada conversa, só para leitura, até 300 linhas ou 12 mil caracteres, e relê quando o ficheiro muda. Escrever no ficheiro fica por fazer: por agora a IA propõe a linha e a pessoa cola. O "ponto de situação" costuma ser texto livre: o Jarvis propõe uma coluna de fase, sem obrigar.
 - **Emails antigos:** procurar no Outlook pedidos e respostas dos últimos 30 dias para começar com histórico.
 
 ## Como encaixa no código
@@ -162,13 +206,17 @@ As estatísticas calculam-se a partir de `Contacto` e de `Candidatura`; não se 
 | Processo da equipa | secção `[recruiting]` no `jarvis.toml` do pacote de RH (`profile.rs`) |
 | Ligar o modo | perfil: `modes = ["dev", "rh"]`; o menu e o Hoje mostram o que estiver ligado |
 
-### `[recruiting]` no `jarvis.toml`
+### `[recruiting]` no `jarvis.toml` (valores por omissão)
+
+Tudo o que está aqui é só o ponto de partida da equipa. O `processo.json` de cada pessoa tem prioridade (fases, seguimentos, modelos, colunas do Excel).
 
 ```toml
 name = "RH"
 
 [recruiting]
-stages = ["Contactado", "Respondeu", "Interessado", "Entrevista", "Proposta", "Contratado"]
+stages = ["Agendamento", "Entrevista", "Proposta", "Aceite", "NDA enviado", "Teste enviado",
+          "Teste enviado ao cliente", "Aprovado 1.ª entrevista cliente", "Aprovado 2.ª", "Contratado"]
+reject_stage = "Rejeitado"         # a qualquer momento; o caminho curto é Agendamento, Entrevista, Rejeitado
 followups = [3, 7]                 # dias sem resposta até lembrar
 recontact_months = 6               # aviso de "já contactado"
 retention_months = 24              # RGPD: prazo para guardar
@@ -200,7 +248,9 @@ As skills do pacote de RH (avaliar perfil, escrever descrição de vaga, gerar p
    - **Conversa geral** (`docs/persona-geral.md`, entrada Jarvis no menu) entrou no main noutra sessão, com tarefas e emails.
    - **Exemplos de estilo**: os rascunhos de email têm Editar; a versão final de um rascunho editado fica em `eu\exemplos.md` (só os 5 mais recentes, neste PC) e serve de exemplo de tom para os seguintes. Por agora só os emails: os InMails e outras mensagens são texto para copiar e não passam pelo cartão.
    - **Atalhos pessoais**: "a partir de agora, quando eu disser *triagem*…" faz a IA criar o comando `/eu:triagem` (uma skill pessoal em `eu\skills`), com Desfazer. Funciona nos três motores.
-1. **Vagas, pedidos e ligações.** Ecrã Contas (email e LinkedIn); modelo de dados e gravação local; ecrã Vagas (criar, editar, fechar); `mail.ps1` a ler pedidos; "já há vaga?" e rascunho da descrição; importação de vagas do Excel; persona de RH.
+1. **O meu processo.** Entrevista inicial do modo RH; `processo.json` e pasta `modelos\` na pasta pessoal; entrada de menu "O meu processo" (fases, Excel, modelos, seguimentos, permissões); skills "avaliar perfil", "pesquisa Recruiter" e "contactar candidato" a ler esta configuração; ligar ao Excel da pessoa (ler, e escrever com aprovação).
+1b. **Vagas, pedidos e ligações.** Ecrã Contas (email e LinkedIn); modelo de dados e gravação local; ecrã Vagas (criar, editar, fechar); `mail.ps1` a ler pedidos; "já há vaga?" e rascunho da descrição; importação de vagas do Excel; persona de RH.
+1c. **Administração de RH.** ✅ Checklists configuráveis por pessoa (onboarding, offboarding, medicina do trabalho, seguro, timesheets, encomendas, faturas): cada pessoa escreve ou cola as suas em O meu processo (`euecklists*.md`), o Jarvis segue-as, calcula as datas e prepara os emails em rascunho. Lembretes automáticos ficam para depois.
 2. **Candidatos e pesquisa.** Pesquisa booleana gerada; importar perfil (texto, link ou PDF); nota explicada; aviso de duplicados; ecrã Candidato.
 3. **Contactos e respostas.** Mensagens personalizadas; registo de contactos; deteção de respostas (notificações do Recruiter e emails diretos); seguimentos; ecrã Contactos. No fim desta fase já se responde a "dos de ontem, quantos responderam".
 4. **Hoje de RH e estatísticas.** Bloco no Hoje; ecrã Estatísticas; resumo de voz de manhã.
@@ -220,7 +270,11 @@ As skills do pacote de RH (avaliar perfil, escrever descrição de vaga, gerar p
 - Que conta de IA tem cada pessoa de RH (Claude ou Google) e quem paga.
 
 - Se a equipa de RH usa o Outlook clássico ou o novo (decide entre COM e Graph), e quem na IT pode registar a aplicação no Entra ID.
-- Formato dos pedidos de recrutamento hoje (email livre, formulário, Teams?): decide como os detetamos.
-- Que colunas têm os Excel atuais: decide a importação.
+- Formato dos pedidos de recrutamento hoje: a vaga chega por PDF do cliente; falta saber por que canal (email, Teams) e se há mais pedidos internos.
+- Quem recebe as respostas dos candidatos (Sara, Ana): caixa partilhada ou pessoal? Decide como se deteta quem respondeu.
+- O Excel do Teams está sincronizado no PC? Está aberto por mais pessoas ao mesmo tempo? (decide se o Jarvis escreve diretamente)
+- Medicina do trabalho e seguro de saúde: por onde se pedem (email, portal, telefone) e com que dados.
+- Timesheets, encomendas e faturas: em que sistemas estão e o que se faz neles.
+- Onboarding e offboarding: existe checklist? Quem participa (IT, chefias)?
 - Quem pode ver o quê quando os dados passarem a ser partilhados.
 - Adotar um ATS mais tarde (Teamtailor, Workable, Recruitee): o Jarvis passaria a ler e a escrever nele em vez do ficheiro local, e o Recruiter sincronizaria com ele.

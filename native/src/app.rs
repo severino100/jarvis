@@ -39,23 +39,31 @@ pub enum View {
     Prs,
     Chat,
     Cleanup,
+    /// "O meu processo" (rh mode): the stages, the Excel, the criteria, the follow-ups and the templates.
+    Process,
     /// A tab a team pack adds (`[[tab]]`): the index in `profile::pack_tabs`.
     Pack(usize),
     Settings,
 }
 
-const NAV: [(View, &str); 6] = [
+const NAV: [(View, &str); 7] = [
     (View::Today, "Hoje"),
     (View::Work, "Tarefas"),
     (View::Tasks, "Pessoais"),
     (View::Prs, "PRs"),
     (View::Chat, "Chat"),
+    (View::Process, "O meu processo"),
     (View::Cleanup, "Limpeza"),
 ];
 
 /// Views of the development mode (board, PRs, hours, cleanup): not in the menu when that mode is off.
 fn dev_only(v: View) -> bool {
     matches!(v, View::Work | View::Prs | View::Cleanup)
+}
+
+/// Views of the rh mode: not in the menu when that mode is off.
+fn rh_only(v: View) -> bool {
+    matches!(v, View::Process)
 }
 
 /// The key a menu entry is saved under in `Profile.menu_hidden` ("agenda", "prs"…).
@@ -65,12 +73,12 @@ fn menu_key(v: View) -> String {
 
 /// The menu entries a person may hide (Hoje always stays): (key, label, only with the dev mode).
 pub fn menu_entries() -> Vec<(String, &'static str, bool)> {
-    NAV.iter().filter(|(v, _)| *v != View::Today).map(|(v, l)| (menu_key(*v), *l, dev_only(*v))).collect()
+    NAV.iter().filter(|(v, _)| *v != View::Today && (!rh_only(*v) || crate::profile::has_mode(crate::profile::RH))).map(|(v, l)| (menu_key(*v), *l, dev_only(*v))).collect()
 }
 
 /// Whether a view belongs to the modes that are on and was not hidden by the person (Definições → O meu Jarvis).
 pub fn shown(v: View) -> bool {
-    (!dev_only(v) || crate::profile::dev()) && (matches!(v, View::Today | View::Settings) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
+    (!dev_only(v) || crate::profile::dev()) && (!rh_only(v) || crate::profile::has_mode(crate::profile::RH)) && (matches!(v, View::Today | View::Settings) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
 }
 
 #[derive(Clone)]
@@ -85,6 +93,8 @@ pub enum AppEvent {
     OpenChat(String),
     /// A new general conversation, opened in the Chat view.
     NewChat,
+    /// "Fazer a entrevista" in O meu processo: a conversation (rh) where Jarvis asks about the person's process.
+    ProcessInterview,
     Go(View),
     /// Something changed (a notice): just draw a new frame.
     Repaint,
@@ -164,6 +174,7 @@ fn view_from(name: &str) -> View {
         "tasks" => View::Tasks,
         "prs" => View::Prs,
         "cleanup" => View::Cleanup,
+        "process" | "processo" => View::Process,
         "settings" => View::Settings,
         "jarvis" => View::Jarvis,
         n if n.starts_with("pack") => View::Pack(n[4..].parse().unwrap_or(0)),
@@ -257,6 +268,10 @@ impl JarvisApp {
         if !std::env::args().any(|a| a == "--hidden") && std::env::var("JARVIS_SHOT_RS").is_err() {
             crate::sound::play_startup(if s.startup_sound.is_empty() { "original" } else { &s.startup_sound }, &s.startup_sound_file);
         }
+        // Two claps open the voice (Definições → Voz turns it off). Not in the screenshot runs: no microphone there.
+        if std::env::var("JARVIS_SHOT_VOICE").is_err() && std::env::var("JARVIS_DATA_DIR").is_err() {
+            crate::clap::start(app.voice.clone());
+        }
         // JARVIS_SHOT_START=<id>: the engine question of "Começar", for screenshots.
         if let Some(id) = std::env::var("JARVIS_SHOT_START").ok().and_then(|v| v.parse().ok()) {
             app.start_choice = Some(StartChoice { id, title: "Exemplo de item".into(), engine: "claude".into(), model: "auto".into(), remember: false });
@@ -310,6 +325,13 @@ impl eframe::App for JarvisApp {
                 AppEvent::OpenChat(id) => self.open_window(&id),
                 AppEvent::NewChat => {
                     self.chat_ui.selected = Some(self.chats.create(None, None, None));
+                    self.view = View::Chat;
+                    Self::show_window(ctx);
+                }
+                AppEvent::ProcessInterview => {
+                    let id = self.chats.create_rh("O meu processo");
+                    self.chats.send(&id, &crate::processo::interview_prompt(), false, chat::engine());
+                    self.chat_ui.selected = Some(id);
                     self.view = View::Chat;
                     Self::show_window(ctx);
                 }
@@ -699,6 +721,7 @@ impl JarvisApp {
             View::Chat => ("Chat", "A análise é feita aqui, por escrito ou por voz. A implementação segue para o Claude Code ou o Antigravity."),
             View::Jarvis => ("Falar com o Jarvis", "Escreve à vontade sobre o que quiseres, ou carrega em Falar para usar a voz: perguntas, ideias, tarefas e emails (em rascunho, para enviares tu)."),
             View::Pack(_) => ("", ""),
+            View::Process => ("O meu processo", "Como trabalhas: as fases dos candidatos, o teu Excel, o que elimina um perfil e os teus modelos. O Jarvis lê isto em todas as conversas e muda quando mudares."),
             View::Cleanup => ("Limpeza", "Worktrees dos itens e anexos descarregados. Só limpa o que já não tem trabalho por enviar."),
             View::Settings => ("Definições", "Cor, tamanho, avisos, quem responde e voz. O Notion está em Pessoais; o que é só teu, em O meu Jarvis."),
         };
@@ -751,6 +774,7 @@ impl JarvisApp {
                     return;
                 }
                 View::Cleanup => return cleanup::view(ui, &mut self.cleanup_ui, acc),
+                View::Process => return settings_view::process_view(ui, acc),
                 View::Settings => {
                     if settings_view::view(ui, acc, self.voice_ready()) {
                         let s = settings::load();
@@ -920,6 +944,7 @@ impl JarvisApp {
         if self.last_tick.elapsed().as_secs() >= 30 {
             self.last_tick = Instant::now();
             agenda::remind(&self.agenda, &mut self.reminded);
+            crate::processo::remind_due();
         }
         for id in self.cleanup_ui.take_cleaned_items() {
             self.chats.remove_for_item(id);
@@ -1253,6 +1278,9 @@ impl JarvisApp {
                 Action::SetMode(id, mode) => self.chats.set_mode(&id, mode),
                 Action::Forget(id, msg) => self.chats.undo_remember(&id, &msg),
                 Action::UndoSkill(id, msg) => self.chats.undo_skill(&id, &msg),
+                Action::UndoProcess(id, msg) => self.chats.undo_process(&id, &msg),
+                Action::ApplyExcel(id, msg) => self.chats.apply_excel(&id, &msg),
+                Action::IgnoreExcel(id, msg) => self.chats.ignore_excel(&id, &msg),
                 Action::Compact(id) => {
                     self.chats.compact(&id, chat::engine());
                 }
