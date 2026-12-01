@@ -7,7 +7,9 @@ mod pack_kpi;
 mod pack_tab;
 mod pack_table;
 mod app;
+mod assist;
 mod azdo;
+mod clap;
 mod cleanup;
 mod dashboard;
 mod events;
@@ -149,6 +151,10 @@ fn main() -> eframe::Result {
     }
     if args.get(1).map(String::as_str) == Some("--mic-test") {
         println!("{:?}", voice::mic_test());
+        return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--clap-test") {
+        println!("{:?}", clap::test());
         return Ok(());
     }
     // Dev aid: `jarvis --compact-test` runs a tiny conversation on Haiku, continues it in a new session from a summary,

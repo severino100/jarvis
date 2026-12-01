@@ -257,6 +257,10 @@ impl JarvisApp {
         if !std::env::args().any(|a| a == "--hidden") && std::env::var("JARVIS_SHOT_RS").is_err() {
             crate::sound::play_startup(if s.startup_sound.is_empty() { "original" } else { &s.startup_sound }, &s.startup_sound_file);
         }
+        // Two claps open the voice (Definições → Voz turns it off). Not in the screenshot runs: no microphone there.
+        if std::env::var("JARVIS_SHOT_VOICE").is_err() && std::env::var("JARVIS_DATA_DIR").is_err() {
+            crate::clap::start(app.voice.clone());
+        }
         // JARVIS_SHOT_START=<id>: the engine question of "Começar", for screenshots.
         if let Some(id) = std::env::var("JARVIS_SHOT_START").ok().and_then(|v| v.parse().ok()) {
             app.start_choice = Some(StartChoice { id, title: "Exemplo de item".into(), engine: "claude".into(), model: "auto".into(), remember: false });

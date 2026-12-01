@@ -331,6 +331,12 @@ pub fn view(ui: &mut Ui, acc: Accent, voice_ready: (bool, bool)) -> bool {
             ui.end_row();
             mic_picker(ui, &mut s.mic, acc);
         });
+        row(ui, "Duas palmas", "Duas palmas abrem a voz, com o Jarvis na bandeja. O microfone só mede o volume de cada 10 ms enquanto não há conversa: não grava nem envia nada. O Windows mostra o ícone do microfone em uso.", |ui| {
+            ui.checkbox(&mut s.claps, "Abrir a voz com duas palmas");
+            ui.end_row();
+            ui.label(RichText::new("Cidade do tempo").color(theme::MUTED));
+            ui.add(egui::TextEdit::singleline(&mut s.city).hint_text("Lisboa").desired_width(160.0));
+        });
     });
     ui.add_space(10.0);
     ui_kit::hud_panel(ui, acc, false, |ui| {
@@ -368,7 +374,7 @@ pub fn view(ui: &mut Ui, acc: Accent, voice_ready: (bool, bool)) -> bool {
             }
         });
     });
-    if s.accent != before.accent || s.ui_scale != before.ui_scale || s.poll_minutes != before.poll_minutes || s.notify != before.notify || s.inform_chat != before.inform_chat || s.meeting_reminder != before.meeting_reminder || s.model != before.model || s.claude_model != before.claude_model || s.agy_model != before.agy_model || s.codex_model != before.codex_model || s.fallback != before.fallback || s.implement_model != before.implement_model || s.startup_sound != before.startup_sound || s.startup_sound_file != before.startup_sound_file || s.music_links != before.music_links || s.mic != before.mic {
+    if s.accent != before.accent || s.ui_scale != before.ui_scale || s.poll_minutes != before.poll_minutes || s.notify != before.notify || s.inform_chat != before.inform_chat || s.meeting_reminder != before.meeting_reminder || s.model != before.model || s.claude_model != before.claude_model || s.agy_model != before.agy_model || s.codex_model != before.codex_model || s.fallback != before.fallback || s.implement_model != before.implement_model || s.startup_sound != before.startup_sound || s.startup_sound_file != before.startup_sound_file || s.music_links != before.music_links || s.mic != before.mic || s.claps != before.claps || s.city != before.city {
         settings::update(|x| *x = s);
     }
     look

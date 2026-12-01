@@ -173,7 +173,7 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_default()
 }
 
-fn claude_exe() -> PathBuf {
+pub(crate) fn claude_exe() -> PathBuf {
     let p = home().join(".local").join("bin").join("claude.exe");
     if p.exists() {
         return p;
