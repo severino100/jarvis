@@ -49,6 +49,16 @@ pub struct Settings {
     pub jarvis_chat: String,
     /// The microphone the voice listens to, by the name Windows gives it; empty: the Windows default.
     pub mic: String,
+    /// Tradução em reuniões (translate.rs): the Soniox and ElevenLabs keys, encrypted (DPAPI) and in base64.
+    pub soniox_key: String,
+    pub elevenlabs_key: String,
+    /// The language the translation speaks (a code of `translate::LANGS`).
+    pub translate_lang: String,
+    /// The ElevenLabs voice (id, and its name for the screen).
+    pub translate_voice: String,
+    pub translate_voice_name: String,
+    /// The audio output the translation is spoken on, by the name Windows gives it; empty: the Windows default.
+    pub translate_out: String,
 }
 
 impl Default for Settings {
@@ -73,6 +83,12 @@ impl Default for Settings {
             music_window: false,
             jarvis_chat: String::new(),
             mic: String::new(),
+            soniox_key: String::new(),
+            elevenlabs_key: String::new(),
+            translate_lang: "en".into(),
+            translate_voice: String::new(),
+            translate_voice_name: String::new(),
+            translate_out: String::new(),
         }
     }
 }

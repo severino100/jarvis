@@ -519,7 +519,7 @@ impl Voice {
     }
 }
 
-fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
+pub(crate) fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || x.is_empty() {
         return x.to_vec();
     }
@@ -967,7 +967,7 @@ pub fn mic_names() -> Vec<String> {
 
 /// Opens the microphone chosen in Definições (the Windows default when none is chosen, or when the chosen one is not
 /// plugged in any more).
-fn open_mic() -> Result<rodio::microphone::Microphone, String> {
+pub(crate) fn open_mic() -> Result<rodio::microphone::Microphone, String> {
     let wanted = crate::settings::load().mic;
     let found = (!wanted.is_empty()).then(|| rodio::microphone::available_inputs().ok()).flatten().and_then(|v| v.into_iter().find(|i| i.to_string() == wanted));
     let b = match found {

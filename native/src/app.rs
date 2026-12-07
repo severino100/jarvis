@@ -39,17 +39,20 @@ pub enum View {
     Prs,
     Chat,
     Cleanup,
+    /// Tradução em reuniões: what is said in Portuguese, spoken in another language (translate.rs).
+    Translate,
     /// A tab a team pack adds (`[[tab]]`): the index in `profile::pack_tabs`.
     Pack(usize),
     Settings,
 }
 
-const NAV: [(View, &str); 6] = [
+const NAV: [(View, &str); 7] = [
     (View::Today, "Hoje"),
     (View::Work, "Tarefas"),
     (View::Tasks, "Pessoais"),
     (View::Prs, "PRs"),
     (View::Chat, "Chat"),
+    (View::Translate, "Tradução"),
     (View::Cleanup, "Limpeza"),
 ];
 
@@ -132,6 +135,8 @@ pub struct JarvisApp {
     hours_ui: views::HoursUi,
     pack_ui: crate::pack_tab::PackUi,
     voice: Voice,
+    translator: crate::translate::Translator,
+    translate_ui: crate::translate::TranslateUi,
     reminded: std::collections::HashSet<String>,
     last_board: Option<Instant>,
     last_prs: u64,
@@ -164,6 +169,7 @@ fn view_from(name: &str) -> View {
         "tasks" => View::Tasks,
         "prs" => View::Prs,
         "cleanup" => View::Cleanup,
+        "translate" => View::Translate,
         "settings" => View::Settings,
         "jarvis" => View::Jarvis,
         n if n.starts_with("pack") => View::Pack(n[4..].parse().unwrap_or(0)),
@@ -224,6 +230,8 @@ impl JarvisApp {
             hours_ui: views::HoursUi::default(),
             pack_ui: Default::default(),
             voice: Voice::new(cc.egui_ctx.clone(), chats.clone(), board),
+            translator: crate::translate::Translator::new(cc.egui_ctx.clone()),
+            translate_ui: Default::default(),
             reminded: Default::default(),
             last_board: None,
             last_prs: 0,
@@ -699,6 +707,7 @@ impl JarvisApp {
             View::Chat => ("Chat", "A análise é feita aqui, por escrito ou por voz. A implementação segue para o Claude Code ou o Antigravity."),
             View::Jarvis => ("Falar com o Jarvis", "Escreve à vontade sobre o que quiseres, ou carrega em Falar para usar a voz: perguntas, ideias, tarefas e emails (em rascunho, para enviares tu)."),
             View::Pack(_) => ("", ""),
+            View::Translate => ("Tradução", "Falas em português e a reunião ouve noutra língua, quase em direto."),
             View::Cleanup => ("Limpeza", "Worktrees dos itens e anexos descarregados. Só limpa o que já não tem trabalho por enviar."),
             View::Settings => ("Definições", "Cor, tamanho, avisos, quem responde e voz. O Notion está em Pessoais; o que é só teu, em O meu Jarvis."),
         };
@@ -751,6 +760,7 @@ impl JarvisApp {
                     return;
                 }
                 View::Cleanup => return cleanup::view(ui, &mut self.cleanup_ui, acc),
+                View::Translate => return crate::translate::view(ui, &self.translator, &mut self.translate_ui, acc),
                 View::Settings => {
                     if settings_view::view(ui, acc, self.voice_ready()) {
                         let s = settings::load();
