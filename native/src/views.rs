@@ -27,6 +27,25 @@ fn num(v: Option<f64>) -> String {
 }
 
 /// List container: glass box with rows separated by hairlines.
+/// How many rows of a long list to show: `base` until the person asks for all of them (see `more_button`).
+fn visible(ui: &Ui, key: &str, total: usize, base: usize) -> usize {
+    let all = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new(("show-all", key)))).unwrap_or(false);
+    if all || total <= base { total } else { base }
+}
+
+/// "Ver mais (N)" / "Ver menos" under a list that `visible` cut.
+fn more_button(ui: &mut Ui, key: &str, total: usize, base: usize, acc: Accent) {
+    if total <= base {
+        return;
+    }
+    let id = egui::Id::new(("show-all", key));
+    let all = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let label = if all { "Ver menos".to_owned() } else { format!("Ver mais ({})", total - base) };
+    if button(ui, &label, false, acc).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !all));
+    }
+}
+
 fn list(ui: &mut Ui, acc: Accent, rows: Vec<Box<dyn FnOnce(&mut Ui) + '_>>) {
     let resp = Frame::new()
         .fill(theme::GLASS)
@@ -570,7 +589,8 @@ fn board_column(ui: &mut Ui, acc: Accent, title: &str, cards: &[(&Item, String, 
         quiet(ui, "Nada aqui.", acc);
         return;
     }
-    for (it, sub, warn) in cards.iter().take(8) {
+    let shown = visible(ui, title, cards.len(), 8);
+    for (it, sub, warn) in cards.iter().take(shown) {
         Frame::new()
             .fill(theme::GLASS)
             .stroke(Stroke::new(1.0, if *warn { theme::alpha(theme::AMBER, 0.42) } else { theme::alpha(acc.main, 0.14) }))
@@ -592,7 +612,5 @@ fn board_column(ui: &mut Ui, acc: Accent, title: &str, cards: &[(&Item, String, 
             });
         ui.add_space(6.0);
     }
-    if cards.len() > 8 {
-        ui.label(RichText::new(format!("+ {} (abre a secção)", cards.len() - 8)).small().color(theme::FAINT));
-    }
+    more_button(ui, title, cards.len(), 8, acc);
 }

@@ -407,7 +407,7 @@ fn review_items(sprint: &Sprint) -> Res<Vec<Item>> {
 fn refined_items(sprint: &Sprint) -> Res<Vec<Item>> {
     let ids = wiql(
         &format!("SELECT [System.Id] FROM WorkItems WHERE {} AND [System.BoardColumn]='{}' AND [System.AssignedTo]='' ORDER BY [Microsoft.VSTS.Common.BacklogPriority]", query_base(), cfg().available),
-        100,
+        2000,
     )?;
     let by_id: HashMap<i64, Item> = get_items(&ids, false)?.iter().map(|w| summarize(w, &sprint.path)).map(|i| (i.id, i)).collect();
     Ok(ids.iter().filter_map(|i| by_id.get(i).cloned()).collect())
@@ -417,7 +417,7 @@ fn refined_items(sprint: &Sprint) -> Res<Vec<Item>> {
 fn mine_refined_items(sprint: &Sprint) -> Res<Vec<Item>> {
     let ids = wiql(
         &format!("SELECT [System.Id] FROM WorkItems WHERE {} AND [System.BoardColumn]='{}' AND [System.AssignedTo]=@Me ORDER BY [Microsoft.VSTS.Common.BacklogPriority]", query_base(), cfg().available),
-        100,
+        2000,
     )?;
     let by_id: HashMap<i64, Item> = get_items(&ids, false)?.iter().map(|w| summarize(w, &sprint.path)).map(|i| (i.id, i)).collect();
     Ok(ids.iter().filter_map(|i| by_id.get(i).cloned()).collect())
