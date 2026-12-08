@@ -441,7 +441,7 @@ pub fn view(ui: &mut Ui, st: &mut TasksUi, acc: Accent) {
     let mut toggle = None;
     let mut delete = None;
     for t in &list {
-        egui::Frame::new().fill(theme::GLASS).stroke(egui::Stroke::new(1.0, theme::alpha(acc.main, 0.1))).corner_radius(egui::CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(theme::GLASS).stroke(egui::Stroke::new(1.0, theme::alpha(acc.main, 0.1))).corner_radius(egui::CornerRadius::same(theme::R_SM)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let mut done = t.done;
@@ -505,7 +505,7 @@ fn notion_panel(ui: &mut Ui, st: &mut TasksUi, acc: Accent) {
     ui.add_space(8.0);
     ui_kit::hud_panel(ui, acc, false, |ui| {
         let c = notion_config();
-        ui.label(RichText::new("NOTION").font(ui_kit::display(13.0)).color(acc.main).extra_letter_spacing(2.0));
+        ui.label(RichText::new("Notion").font(ui_kit::display(13.0)).color(acc.main));
         ui.label(RichText::new("Cria uma integração interna em notion.so/my-integrations, copia o token e partilha as páginas ou bases de dados com ela (⋯ → Ligações). O Jarvis só lê.").color(theme::MUTED));
         ui.add_space(6.0);
         ui.horizontal(|ui| {

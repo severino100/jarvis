@@ -599,7 +599,7 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
             for (col, (label, value, sub, warn)) in cols.iter_mut().zip(tiles) {
                 ui_kit::hud_panel(col, acc, warn, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(label.to_uppercase()).font(display(11.0)).color(theme::MUTED).extra_letter_spacing(1.2));
+                    ui.label(RichText::new(label).font(display(11.0)).color(theme::MUTED));
                     ui.label(RichText::new(value).monospace().size(theme::size::STAT).strong().color(if warn { theme::AMBER } else { acc.light }));
                     ui.add(egui::Label::new(RichText::new(sub).small().color(theme::MUTED)).truncate());
                 });
@@ -677,7 +677,7 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                 }
                 if !pr.open_threads.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{} COMENTÁRIO{} POR RESOLVER", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })).font(display(12.5)).color(theme::AMBER).extra_letter_spacing(1.4));
+                    ui.label(RichText::new(format!("{} COMENTÁRIO{} POR RESOLVER", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })).font(display(12.5)).color(theme::AMBER));
                     for t in &pr.open_threads {
                         ui.separator();
                         ui.horizontal(|ui| {

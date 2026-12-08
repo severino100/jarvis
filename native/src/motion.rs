@@ -74,19 +74,51 @@ pub fn arc(p: &Painter, c: Pos2, r: f32, start: f32, sweep: f32, stroke: Stroke)
     p.add(egui::Shape::line(pts, stroke));
 }
 
-/// Two counter-rotating arcs, like the reactor rings, instead of egui's generic spinner.
+/// A single arc turning over a faint ring: the loading mark everywhere in the app.
 pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let t = now(ui.ctx()) as f32;
     let p = ui.painter();
     let c = rect.center();
     let tau = std::f32::consts::TAU;
-    let speed = if reduced() { 0.4 } else { 1.0 };
-    arc(p, c, size * 0.45, t * tau * 0.9 * speed, tau * 0.3, Stroke::new(1.8, color));
-    arc(p, c, size * 0.45, t * tau * 0.9 * speed + tau * 0.5, tau * 0.12, Stroke::new(1.8, theme::alpha(color, 0.5)));
-    arc(p, c, size * 0.26, -t * tau * 1.4 * speed, tau * 0.45, Stroke::new(1.4, theme::alpha(color, 0.75)));
+    let speed = if reduced() { 0.35 } else { 1.0 };
+    let r = size * 0.42;
+    p.circle_stroke(c, r, Stroke::new(1.6, theme::alpha(color, 0.18)));
+    arc(p, c, r, t * tau * 0.8 * speed, tau * 0.28, Stroke::new(1.8, color));
     ui.ctx().request_repaint();
     resp
+}
+
+/// A placeholder block for something still loading: a soft surface with a light band sweeping across it.
+pub fn skeleton(ui: &mut Ui, size: egui::Vec2, radius: u8) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, egui::CornerRadius::same(radius), Color32::from_white_alpha(10));
+    if !reduced() {
+        let t = (now(ui.ctx()) as f32 * 0.7) % 1.6;
+        let band = rect.width() * 0.35;
+        let x = rect.left() - band + (rect.width() + band * 2.0) * (t / 1.6);
+        let clip = p.with_clip_rect(rect);
+        for (k, a) in [(0.0, 6u8), (0.5, 10), (1.0, 6)] {
+            let r = egui::Rect::from_min_max(pos2(x + band * k * 0.6, rect.top()), pos2(x + band * (0.4 + k * 0.6), rect.bottom()));
+            clip.rect_filled(r, 0.0, Color32::from_white_alpha(a));
+        }
+    }
+    ui.ctx().request_repaint();
+    resp
+}
+
+/// Loading placeholder for a list of cards: `n` rows of a title line and a shorter detail line.
+pub fn skeleton_cards(ui: &mut Ui, n: usize) {
+    let w = ui.available_width();
+    for _ in 0..n {
+        egui::Frame::new().fill(theme::GLASS).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(egui::CornerRadius::same(theme::R)).inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
+            ui.set_width(w - 38.0);
+            ui.spacing_mut().item_spacing.y = 9.0;
+            skeleton(ui, vec2((w - 38.0) * 0.55, 14.0), 6);
+            skeleton(ui, vec2((w - 38.0) * 0.8, 10.0), 5);
+        });
+    }
 }
 
 /// Hover glow amount (0..1) for a response, with a quick ease.

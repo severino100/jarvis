@@ -1,4 +1,4 @@
-//! Shared HUD pieces: pills, panels with corner brackets, section labels, relative dates.
+//! Shared pieces: tags, cards, section labels, buttons, relative dates.
 
 use crate::theme::{self, Accent};
 use chrono::{DateTime, Datelike, Local, Timelike};
@@ -43,14 +43,14 @@ pub fn display(size: f32) -> FontId {
     FontId::new(size, theme::display())
 }
 
-/// Small uppercase tag (type, column, side, warnings).
+/// Small rounded tag (type, column, side, warnings).
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, fill: Color32, border: Color32) -> Response {
     Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(2))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| ui.label(RichText::new(text.to_uppercase()).font(display(11.5)).color(fg).extra_letter_spacing(0.8)))
+        .corner_radius(CornerRadius::same(theme::R_PILL))
+        .inner_margin(Margin::symmetric(9, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).size(12.0).strong().color(fg)))
         .response
 }
 
@@ -75,13 +75,13 @@ pub fn column_color(column: &str, acc: Accent) -> Color32 {
     }
 }
 
-/// Column as a glowing diamond plus the name, no box.
+/// Column as a status dot plus the name, no box.
 pub fn column_pill(ui: &mut Ui, column: &str, acc: Accent) {
     let c = column_color(column, acc);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         diamond(ui, true, c, 3.5);
-        ui.label(RichText::new(column.to_uppercase()).font(display(11.5)).color(c).extra_letter_spacing(0.8));
+        ui.label(RichText::new(column).size(12.5).strong().color(c));
     });
 }
 
@@ -102,21 +102,23 @@ pub fn id_link(ui: &mut Ui, id: i64, url: &str, acc: Accent) {
     r.on_hover_text("Abrir no Azure DevOps");
 }
 
+/// A status dot (kept under the old name: it is called from many places). Filled, or a ring when `filled` is false.
 pub fn diamond(ui: &mut Ui, filled: bool, color: Color32, d: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(d * 2.0 + 2.0, d * 2.0 + 2.0), Sense::hover());
     let c = rect.center();
-    let pts = vec![pos2(c.x, c.y - d), pos2(c.x + d, c.y), pos2(c.x, c.y + d), pos2(c.x - d, c.y)];
-    let shape = if filled { egui::Shape::convex_polygon(pts, color, Stroke::NONE) } else { egui::Shape::closed_line(pts, Stroke::new(1.2, color)) };
-    ui.painter().add(shape);
+    if filled {
+        ui.painter().circle_filled(c, d * 0.85, color);
+    } else {
+        ui.painter().circle_stroke(c, d * 0.85, Stroke::new(1.4, color));
+    }
 }
 
-/// Glass panel with the accent corner brackets; `warn` paints them amber.
+/// A card: raised surface, neutral hairline, soft corners; `warn` tints the edge amber. It lifts a little on hover.
 pub fn hud_panel(ui: &mut Ui, acc: Accent, warn: bool, add: impl FnOnce(&mut Ui)) -> Response {
-    let edge = if warn { theme::alpha(theme::AMBER, 0.42) } else { theme::alpha(acc.main, 0.14) };
     let resp = Frame::new()
         .fill(theme::GLASS)
-        .stroke(Stroke::new(1.0, edge))
-        .corner_radius(CornerRadius::same(4))
+        .stroke(Stroke::new(1.0, if warn { theme::alpha(theme::AMBER, 0.45) } else { theme::LINE }))
+        .corner_radius(CornerRadius::same(theme::R))
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -124,12 +126,12 @@ pub fn hud_panel(ui: &mut Ui, acc: Accent, warn: bool, add: impl FnOnce(&mut Ui)
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), add);
         })
         .response;
-    let color = if warn { theme::AMBER } else { acc.main };
-    // Glass edge: a faint light along the top, as if lit from above.
-    let r = resp.rect;
-    ui.painter().line_segment([pos2(r.left() + 18.0, r.top() + 0.5), pos2(r.right() - 18.0, r.top() + 0.5)], Stroke::new(1.0, theme::alpha(theme::BRIGHT, 0.07)));
-    let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("panel-hover"), ui.rect_contains_pointer(r), 0.22, egui::emath::easing::cubic_out);
-    brackets_len(ui, r, if h > 0.0 { theme::alpha(color, 0.75 + 0.25 * h) } else { color }, 14.0 + 12.0 * h);
+    let over = ui.rect_contains_pointer(resp.rect);
+    let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("panel-hover"), over, 0.18, egui::emath::easing::cubic_out);
+    if h > 0.01 {
+        let c = if warn { theme::AMBER } else { acc.main };
+        ui.painter().rect_stroke(resp.rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::alpha(c, 0.28 * h)), egui::StrokeKind::Inside);
+    }
     resp
 }
 
@@ -137,22 +139,17 @@ pub fn brackets(ui: &Ui, r: egui::Rect, color: Color32) {
     brackets_len(ui, r, color, 14.0);
 }
 
-fn brackets_len(ui: &Ui, r: egui::Rect, color: Color32, k: f32) {
-    let p = ui.painter();
-    let s = Stroke::new(1.0, color);
-    p.line_segment([r.left_top(), r.left_top() + vec2(k, 0.0)], s);
-    p.line_segment([r.left_top(), r.left_top() + vec2(0.0, k)], s);
-    p.line_segment([r.right_bottom(), r.right_bottom() - vec2(k, 0.0)], s);
-    p.line_segment([r.right_bottom(), r.right_bottom() - vec2(0.0, k)], s);
+fn brackets_len(_ui: &Ui, _r: egui::Rect, _color: Color32, _k: f32) {
+    // The corner brackets belonged to the old HUD look; nothing is drawn now.
 }
 
-/// "EM CURSO ———— link" header above a block.
-pub fn section_label(ui: &mut Ui, text: &str, color: Color32, acc: Accent) {
-    ui.add_space(6.0);
+/// Section header: a quiet title and a hairline to the right.
+pub fn section_label(ui: &mut Ui, text: &str, color: Color32, _acc: Accent) {
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(text.to_uppercase()).font(display(12.5)).color(color).extra_letter_spacing(2.2));
+        ui.label(RichText::new(text).size(13.5).strong().color(theme::alpha(color, 0.95)));
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
-        ui.painter().line_segment([pos2(rect.left() + 6.0, rect.center().y), pos2(rect.right(), rect.center().y)], Stroke::new(1.0, theme::alpha(acc.main, 0.3)));
+        ui.painter().line_segment([pos2(rect.left() + 6.0, rect.center().y), pos2(rect.right(), rect.center().y)], Stroke::new(1.0, theme::LINE));
     });
     ui.add_space(2.0);
 }
@@ -161,9 +158,9 @@ pub fn section_label(ui: &mut Ui, text: &str, color: Color32, acc: Accent) {
 pub fn hint(ui: &mut Ui, text: &str, warn: bool, acc: Accent) {
     let c = if warn { theme::AMBER } else { acc.main };
     Frame::new()
-        .fill(theme::alpha(c, 0.1))
-        .stroke(Stroke::new(1.0, theme::alpha(c, 0.42)))
-        .corner_radius(CornerRadius::same(4))
+        .fill(theme::alpha(c, 0.09))
+        .stroke(Stroke::new(1.0, theme::alpha(c, 0.30)))
+        .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -174,29 +171,26 @@ pub fn hint(ui: &mut Ui, text: &str, warn: bool, acc: Accent) {
         });
 }
 
-/// Primary (filled accent) or secondary (outline) uppercase button.
+/// Primary (filled accent) or secondary (quiet surface) button.
 pub fn button(ui: &mut Ui, text: &str, primary: bool, acc: Accent) -> Response {
-    let label = RichText::new(text.to_uppercase()).font(display(theme::size::BUTTON)).extra_letter_spacing(0.9).color(if primary { Color32::from_rgb(0x02, 0x10, 0x19) } else { theme::TEXT });
-    let b = egui::Button::new(label).corner_radius(CornerRadius::same(4));
-    let b = if primary { b.fill(acc.main).stroke(Stroke::new(1.0, acc.main)) } else { b.fill(theme::alpha(acc.main, 0.03)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.3))) };
-    // The halo goes behind the button: reserve its slot before the button is painted.
-    let behind = ui.painter().add(egui::Shape::Noop);
+    let label = RichText::new(text).size(theme::size::BUTTON).strong().color(if primary { Color32::from_rgb(0x07, 0x0b, 0x12) } else { theme::TEXT });
+    let b = egui::Button::new(label).corner_radius(CornerRadius::same(theme::R_SM));
+    let b = if primary { b.fill(acc.main).stroke(Stroke::NONE) } else { b.fill(theme::RAISED).stroke(Stroke::new(1.0, theme::LINE)) };
     // Inside columns or full-width panels the layout stretches widgets: a button keeps its own size there.
     let r = if ui.layout().horizontal_justify() { ui.horizontal(|ui| ui.add(b)).inner } else { ui.add(b) };
     let h = crate::motion::hover(ui, &r);
     if h > 0.01 {
-        let shadow = egui::epaint::Shadow { offset: [0, 3], blur: 16, spread: 0, color: theme::alpha(acc.main, if primary { 0.45 } else { 0.3 } * h) };
-        ui.painter().set(behind, shadow.as_shape(r.rect, CornerRadius::same(4)));
-        ui.painter().rect_stroke(r.rect.expand(1.0 + 1.5 * h), CornerRadius::same(5), Stroke::new(1.0, theme::alpha(acc.light, 0.4 * h)), egui::StrokeKind::Outside);
+        // A thin ring in the accent, no glow: the hover reads as "this one", not as an effect.
+        ui.painter().rect_stroke(r.rect, CornerRadius::same(theme::R_SM), Stroke::new(1.0, theme::alpha(if primary { acc.light } else { acc.main }, 0.7 * h)), egui::StrokeKind::Inside);
     }
     r
 }
 
-pub fn quiet(ui: &mut Ui, text: &str, acc: Accent) {
+pub fn quiet(ui: &mut Ui, text: &str, _acc: Accent) {
     Frame::new()
-        .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14)))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(14, 12))
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(CornerRadius::same(theme::R))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(text).color(theme::MUTED));
