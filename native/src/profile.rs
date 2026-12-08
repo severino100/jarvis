@@ -206,6 +206,8 @@ pub struct KpiCfg {
     /// top-level list of tags in the order to show them. "Todos" plus one chip per tag; several tags can be on at once.
     pub filter: String,
     pub filters: String,
+    /// A second row of chips: the path of each card's second tag (e.g. free / being tested). Also switches the search box on.
+    pub filter2: String,
 }
 
 /// One thing a pack tab can do: ask the AI (`prompt`) or open a link or file (`open`). `{input}` is what the person types in
