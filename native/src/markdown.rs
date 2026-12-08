@@ -121,7 +121,7 @@ pub fn show(ui: &mut Ui, text: &str, acc: Accent) {
             Frame::new()
                 .fill(theme::alpha(acc.main, 0.07))
                 .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.16)))
-                .corner_radius(CornerRadius::same(4))
+                .corner_radius(CornerRadius::same(theme::R_SM))
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -183,7 +183,7 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], acc: Accent) {
         return;
     }
     let col_w = ((ui.available_width() - 24.0) / cols as f32).clamp(60.0, 360.0);
-    Frame::new().stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.16))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
+    Frame::new().stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.16))).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::same(8)).show(ui, |ui| {
         egui::Grid::new(ui.next_auto_id()).striped(true).spacing([14.0, 6.0]).min_col_width(40.0).max_col_width(col_w).show(ui, |ui| {
             for (r, row) in rows.iter().enumerate() {
                 for c in 0..cols {

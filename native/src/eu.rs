@@ -208,8 +208,8 @@ pub fn forget(text: &str) -> bool {
 /// What goes into every conversation after Jarvis's rules and the team's: the personal instructions and the memory.
 /// Empty when there is neither.
 pub fn prompt_block() -> String {
-    let (ins, rules, examples, shortcuts) = (instructions(), rules(), examples(), skills());
-    if ins.is_empty() && rules.is_empty() && examples.is_empty() && shortcuts.is_empty() {
+    let (ins, rules, examples, shortcuts, process) = (instructions(), rules(), examples(), skills(), crate::processo::prompt_block());
+    if ins.is_empty() && rules.is_empty() && examples.is_empty() && shortcuts.is_empty() && process.is_empty() {
         return String::new();
     }
     let name = crate::profile::name();
@@ -234,6 +234,9 @@ pub fn prompt_block() -> String {
             })
             .collect();
         out.push_str(&format!("\n\nAtalhos pessoais de {name} (comandos que {name} criou; quando os usar, segue as instruções de cada um):{list}"));
+    }
+    if !process.is_empty() {
+        out.push_str(&format!("\n\n{process}"));
     }
     if !examples.is_empty() {
         let list: String = examples.iter().map(|e| format!("\n\n--- {} ---\n{}", if e.subject.is_empty() { "(sem assunto)" } else { &e.subject }, e.body)).collect();

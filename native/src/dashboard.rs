@@ -76,7 +76,7 @@ fn greeting(h: u32) -> &'static str {
 fn heading(ui: &mut Ui, text: &str, acc: Accent, to: Option<View>, go: &mut Option<View>) {
     ui.horizontal(|ui| {
         ui_kit::diamond(ui, true, acc.main, 3.5);
-        let r = ui.add(egui::Label::new(RichText::new(text.to_uppercase()).font(display(12.5)).color(acc.light).extra_letter_spacing(2.2)).sense(if to.is_some() { Sense::click() } else { Sense::hover() }));
+        let r = ui.add(egui::Label::new(RichText::new(text).font(display(12.5)).color(acc.light)).sense(if to.is_some() { Sense::click() } else { Sense::hover() }));
         if let Some(v) = to {
             if r.on_hover_text("Abrir").clicked() {
                 *go = Some(v);
@@ -395,7 +395,7 @@ fn timeline(ui: &mut Ui, meetings: &[Event], acc: Accent) {
 fn bar(ui: &mut Ui, label: &str, frac: f32, value: String, acc: Accent, salt: &str) {
     let shown = motion::tween(ui.ctx(), egui::Id::unique(("bar", salt)), frac, 0.8, 0.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label.to_uppercase()).font(display(11.0)).color(theme::MUTED).extra_letter_spacing(1.2));
+        ui.label(RichText::new(label).font(display(11.0)).color(theme::MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(value).monospace().size(12.0).color(theme::TEXT));
         });
@@ -525,7 +525,7 @@ fn review(ui: &mut Ui, d: &Dashboard, x: &Extras, acc: Accent, go: &mut Option<V
             let c = ui_kit::column_color(col, acc);
             let shown = motion::tween(ui.ctx(), egui::Id::unique(("review-bar", col)), n as f32 / total, 0.9, 0.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(col.to_uppercase()).font(display(11.5)).color(c).extra_letter_spacing(1.0));
+                ui.label(RichText::new(col).font(display(11.5)).color(c));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(n.to_string()).monospace().color(theme::TEXT));
                 });
@@ -568,7 +568,7 @@ fn feed(ui: &mut Ui, x: &Extras, acc: Accent, go: &mut Option<View>) {
         return;
     }
     heading(ui, "Atividade", acc, Some(View::Chat), go);
-    Frame::new().stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+    Frame::new().stroke(Stroke::new(1.0, theme::LINE)).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if x.feed.is_empty() {
             ui.label(RichText::new("Sem novidades do board nem dos PRs por agora.").color(theme::MUTED));
@@ -794,9 +794,9 @@ fn heading_action(ui: &mut Ui, text: &str, acc: Accent, action: &str, tip: &str)
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui_kit::diamond(ui, true, acc.main, 3.5);
-        ui.label(RichText::new(text.to_uppercase()).font(display(12.5)).color(acc.light).extra_letter_spacing(2.2));
+        ui.label(RichText::new(text).font(display(12.5)).color(acc.light));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let r = ui.add(egui::Button::new(RichText::new(action.to_uppercase()).font(display(10.5)).extra_letter_spacing(1.0).color(theme::MUTED)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.25))).corner_radius(CornerRadius::same(3)).small());
+            let r = ui.add(egui::Button::new(RichText::new(action).font(display(10.5)).color(theme::MUTED)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.25))).corner_radius(CornerRadius::same(3)).small());
             clicked = r.on_hover_text(tip).clicked();
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
             ui.painter().line_segment([pos2(line.left() + 6.0, line.center().y), pos2(line.right() - 6.0, line.center().y)], Stroke::new(1.0, theme::alpha(acc.main, 0.25)));
@@ -847,11 +847,11 @@ pub fn player(ui: &mut Ui, m: &crate::music::NowPlaying, favorites: &[(String, S
                 };
                 match tex {
                     Some(t) => {
-                        egui::Image::new(&t).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
+                        egui::Image::new(&t).corner_radius(CornerRadius::same(theme::R_SM)).paint_at(ui, rect);
                     }
                     None => {
                         let p = ui.painter();
-                        p.rect_filled(rect, CornerRadius::same(4), theme::alpha(acc.main, 0.1));
+                        p.rect_filled(rect, CornerRadius::same(theme::R_SM), theme::alpha(acc.main, 0.1));
                         let spin = if m.playing && !motion::reduced() { motion::now(ui.ctx()) as f32 } else { 0.0 };
                         motion::arc(p, rect.center(), side * 0.32, spin, 4.5, Stroke::new(2.0, acc.main));
                         p.circle_filled(rect.center(), 4.0, acc.light);
@@ -861,7 +861,7 @@ pub fn player(ui: &mut Ui, m: &crate::music::NowPlaying, favorites: &[(String, S
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(RichText::new(&m.title).strong().color(theme::BRIGHT)).truncate());
                         ui.add(egui::Label::new(RichText::new(&m.artist).color(theme::MUTED)).truncate());
-                        ui.label(RichText::new(m.app.to_uppercase()).font(display(10.5)).color(acc.light).extra_letter_spacing(1.2));
+                        ui.label(RichText::new(m.app.to_string()).font(display(10.5)).color(acc.light));
                     });
                 };
                 if compact {
@@ -917,7 +917,7 @@ pub fn player(ui: &mut Ui, m: &crate::music::NowPlaying, favorites: &[(String, S
         }
         if !favorites.is_empty() && !compact {
             ui.add_space(8.0);
-            ui.label(RichText::new("PLAYLISTS").font(display(11.0)).color(theme::MUTED).extra_letter_spacing(1.4));
+            ui.label(RichText::new("Playlists").font(display(11.0)).color(theme::MUTED));
             ui.horizontal_wrapped(|ui| {
                 for (name, link) in favorites {
                     if button(ui, name, false, acc).on_hover_text(link).clicked() {

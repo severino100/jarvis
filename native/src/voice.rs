@@ -156,6 +156,42 @@ impl Voice {
         thread::spawn(move || me.session());
     }
 
+    /// Two claps: opens the voice, never closes one that is running.
+    pub fn wake(&self) {
+        if !self.with(|s| s.on) {
+            self.toggle();
+        }
+    }
+
+    /// What to answer: the quick local commands first (time, weather, apps, sites, searches: they may use the network,
+    /// so never under the board lock), then the board rules, then the AI.
+    fn answer(&self, text: &str, convo: &mut Convo) -> Reply {
+        let t = norm(text);
+        if let Some(l) = crate::assist::local(text, &t) {
+            return Reply { url: l.url, ..say(l.say) };
+        }
+        self.board.with(|b| understand(text, b.data.as_ref(), convo))
+    }
+
+    /// The effects of an answer (windows, music, refresh), apart from saying it.
+    fn apply(&self, r: &Reply) {
+        if let Some(v) = r.view {
+            post(AppEvent::Go(v));
+        }
+        if let Some(id) = r.open {
+            post(AppEvent::OpenUrl(crate::azdo::item_url(id)));
+        }
+        if let Some(u) = &r.url {
+            post(AppEvent::OpenUrl(u.clone()));
+        }
+        if let (Some(c), Some(m)) = (r.music, crate::music::current()) {
+            m.send(c);
+        }
+        if r.refresh {
+            self.board.refresh();
+        }
+    }
+
     /// The microphone button of a free conversation: starts a spoken conversation in that conversation (every
     /// sentence goes to the AI, about any subject), or ends the one running.
     pub fn talk_in(&self, id: &str) {
@@ -200,19 +236,8 @@ impl Voice {
         let me = self.clone();
         thread::spawn(move || {
             let mut convo = Convo { engaged: true, ..Default::default() };
-            let r = me.board.with(|b| understand(&text, b.data.as_ref(), &mut convo));
-            if let Some(v) = r.view {
-                post(AppEvent::Go(v));
-            }
-            if let Some(id) = r.open {
-                post(AppEvent::OpenUrl(crate::azdo::item_url(id)));
-            }
-            if let (Some(c), Some(m)) = (r.music, crate::music::current()) {
-                m.send(c);
-            }
-            if r.refresh {
-                me.board.refresh();
-            }
+            let r = me.answer(&text, &mut convo);
+            me.apply(&r);
             if r.brain || r.say.is_empty() {
                 me.brain_turn(&text, r.focus, false);
             } else {
@@ -278,19 +303,8 @@ impl Voice {
                 continue;
             }
             self.log("me", &heard);
-            let r = self.board.with(|b| understand(&heard, b.data.as_ref(), &mut convo));
-            if let Some(v) = r.view {
-                post(AppEvent::Go(v));
-            }
-            if let Some(id) = r.open {
-                post(AppEvent::OpenUrl(crate::azdo::item_url(id)));
-            }
-            if let (Some(c), Some(m)) = (r.music, crate::music::current()) {
-                m.send(c);
-            }
-            if r.refresh {
-                self.board.refresh();
-            }
+            let r = self.answer(&heard, &mut convo);
+            self.apply(&r);
             if r.brain {
                 convo.engaged = true;
                 self.brain_turn(&heard, r.focus, true);
@@ -386,6 +400,7 @@ impl Voice {
 
     /// One utterance: waits for speech, records until a pause, returns 16 kHz mono. None when nothing was said.
     fn listen(&self) -> Result<Option<Vec<f32>>, String> {
+        crate::clap::wait_for_mic();
         let mic = open_mic().map_err(|e| format!("Não consegui abrir o microfone ({e}). {MIC_HINT}"))?;
         let rate = mic.sample_rate().get();
         let ch = mic.channels().get() as usize;
@@ -537,7 +552,7 @@ pub(crate) fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
-const PROMPT: &str = "Jarvis, o que tenho para fazer? Pega no 8125. Abre o 8420. O que disse o QA? O que há no Refined? Refined, Planned, In Progress, Code Review, To Test, sprint, horas, Work Done.";
+const PROMPT: &str = "Jarvis, o que tenho para fazer? Pega no 8125. Abre o 8420. O que disse o QA? O que há no Refined? Refined, Planned, In Progress, Code Review, To Test, sprint, horas, Work Done. Que tempo faz em Lisboa? Abre o Chrome. Abre o YouTube. Pesquisa receitas no Google. Que horas são? Abre a pasta Downloads. Abre o ficheiro relatório. Abre o Excel.";
 
 fn transcribe(audio: &[f32]) -> Result<String, String> {
     let (exe, model) = whisper().ok_or("O Whisper não está instalado: corre o instalador do Jarvis.")?;
@@ -602,13 +617,15 @@ struct Reply {
     end: bool,
     refresh: bool,
     music: Option<crate::music::Cmd>,
+    /// A site or search opened in the default browser.
+    url: Option<String>,
 }
 
 fn say(s: impl Into<String>) -> Reply {
     Reply { say: s.into(), ..Default::default() }
 }
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     let folded: String = s
         .to_lowercase()
         .chars()

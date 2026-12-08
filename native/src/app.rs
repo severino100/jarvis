@@ -39,6 +39,8 @@ pub enum View {
     Prs,
     Chat,
     Cleanup,
+    /// "O meu processo" (rh mode): the stages, the Excel, the criteria, the follow-ups and the templates.
+    Process,
     /// Tradução em reuniões: what is said in Portuguese, spoken in another language (translate.rs).
     Translate,
     /// A tab a team pack adds (`[[tab]]`): the index in `profile::pack_tabs`.
@@ -46,12 +48,13 @@ pub enum View {
     Settings,
 }
 
-const NAV: [(View, &str); 7] = [
+const NAV: [(View, &str); 8] = [
     (View::Today, "Hoje"),
     (View::Work, "Tarefas"),
     (View::Tasks, "Pessoais"),
     (View::Prs, "PRs"),
     (View::Chat, "Chat"),
+    (View::Process, "O meu processo"),
     (View::Translate, "Tradução"),
     (View::Cleanup, "Limpeza"),
 ];
@@ -61,6 +64,11 @@ fn dev_only(v: View) -> bool {
     matches!(v, View::Work | View::Prs | View::Cleanup)
 }
 
+/// Views of the rh mode: not in the menu when that mode is off.
+fn rh_only(v: View) -> bool {
+    matches!(v, View::Process)
+}
+
 /// The key a menu entry is saved under in `Profile.menu_hidden` ("agenda", "prs"…).
 fn menu_key(v: View) -> String {
     format!("{v:?}").to_lowercase()
@@ -68,12 +76,12 @@ fn menu_key(v: View) -> String {
 
 /// The menu entries a person may hide (Hoje always stays): (key, label, only with the dev mode).
 pub fn menu_entries() -> Vec<(String, &'static str, bool)> {
-    NAV.iter().filter(|(v, _)| *v != View::Today).map(|(v, l)| (menu_key(*v), *l, dev_only(*v))).collect()
+    NAV.iter().filter(|(v, _)| *v != View::Today && (!rh_only(*v) || crate::profile::has_mode(crate::profile::RH))).map(|(v, l)| (menu_key(*v), *l, dev_only(*v))).collect()
 }
 
 /// Whether a view belongs to the modes that are on and was not hidden by the person (Definições → O meu Jarvis).
 pub fn shown(v: View) -> bool {
-    (!dev_only(v) || crate::profile::dev()) && (matches!(v, View::Today | View::Settings) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
+    (!dev_only(v) || crate::profile::dev()) && (!rh_only(v) || crate::profile::has_mode(crate::profile::RH)) && (matches!(v, View::Today | View::Settings) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
 }
 
 #[derive(Clone)]
@@ -88,6 +96,8 @@ pub enum AppEvent {
     OpenChat(String),
     /// A new general conversation, opened in the Chat view.
     NewChat,
+    /// "Fazer a entrevista" in O meu processo: a conversation (rh) where Jarvis asks about the person's process.
+    ProcessInterview,
     Go(View),
     /// Something changed (a notice): just draw a new frame.
     Repaint,
@@ -148,6 +158,8 @@ pub struct JarvisApp {
     last_time: f64,
     /// The view on screen and when it arrived (for the entrance), and a counter that restarts the section rule.
     view_shown: View,
+    /// In a narrow window the menu is a drawer: opened with the Menu button, closed when a section is picked.
+    nav_open: bool,
     view_at: f64,
     view_seq: u64,
     /// "Começar" waiting for the engine choice.
@@ -169,6 +181,7 @@ fn view_from(name: &str) -> View {
         "tasks" => View::Tasks,
         "prs" => View::Prs,
         "cleanup" => View::Cleanup,
+        "process" | "processo" => View::Process,
         "translate" => View::Translate,
         "settings" => View::Settings,
         "jarvis" => View::Jarvis,
@@ -242,6 +255,7 @@ impl JarvisApp {
             start_choice: None,
             last_time: 0.0,
             view_shown: View::Today,
+            nav_open: false,
             view_at: 0.0,
             view_seq: 0,
             boot: (!std::env::args().any(|a| a == "--hidden") && std::env::var("JARVIS_SHOT_RS").is_err() && !motion::reduced()).then_some(-1.0),
@@ -264,6 +278,10 @@ impl JarvisApp {
         // The start-up sound, with the start-up sequence (not when starting hidden in the tray, nor for screenshots).
         if !std::env::args().any(|a| a == "--hidden") && std::env::var("JARVIS_SHOT_RS").is_err() {
             crate::sound::play_startup(if s.startup_sound.is_empty() { "original" } else { &s.startup_sound }, &s.startup_sound_file);
+        }
+        // Two claps open the voice (Definições → Voz turns it off). Not in the screenshot runs: no microphone there.
+        if std::env::var("JARVIS_SHOT_VOICE").is_err() && std::env::var("JARVIS_DATA_DIR").is_err() {
+            crate::clap::start(app.voice.clone());
         }
         // JARVIS_SHOT_START=<id>: the engine question of "Começar", for screenshots.
         if let Some(id) = std::env::var("JARVIS_SHOT_START").ok().and_then(|v| v.parse().ok()) {
@@ -318,6 +336,13 @@ impl eframe::App for JarvisApp {
                 AppEvent::OpenChat(id) => self.open_window(&id),
                 AppEvent::NewChat => {
                     self.chat_ui.selected = Some(self.chats.create(None, None, None));
+                    self.view = View::Chat;
+                    Self::show_window(ctx);
+                }
+                AppEvent::ProcessInterview => {
+                    let id = self.chats.create_rh("O meu processo");
+                    self.chats.send(&id, &crate::processo::interview_prompt(), false, chat::engine());
+                    self.chat_ui.selected = Some(id);
                     self.view = View::Chat;
                     Self::show_window(ctx);
                 }
@@ -423,8 +448,8 @@ impl eframe::App for JarvisApp {
                             ui.add_space(8.0);
                             ui.vertical(|ui| {
                                 ui.add_space(12.0);
-                                ui.label(RichText::new("JARVIS").font(ui_kit::display(26.0)).color(theme::BRIGHT).extra_letter_spacing(4.0));
-                                ui.label(RichText::new("PRIMEIRO ARRANQUE").font(ui_kit::display(11.5)).color(acc.light).extra_letter_spacing(2.0));
+                                ui.label(RichText::new("Jarvis").font(ui_kit::display(26.0)).color(theme::BRIGHT));
+                                ui.label(RichText::new("Primeiro arranque").font(ui_kit::display(11.5)).color(acc.light));
                             });
                         });
                         ui.add_space(22.0);
@@ -443,15 +468,36 @@ impl eframe::App for JarvisApp {
             return;
         }
 
-        egui::Panel::left("nav")
-            .exact_size(256.0)
-            .resizable(false)
-            .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin { left: 14, right: 14, top: 18, bottom: 14 }).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14))))
-            .show(ui, |ui| self.sidebar(ui, acc, t, energy));
+        // Responsive: wide windows keep the menu on the left; narrow ones turn it into a drawer behind a Menu button.
+        let win_w = ui.ctx().content_rect().width();
+        let narrow = win_w < 860.0;
+        if self.view != self.view_shown {
+            self.nav_open = false;
+        }
+        if !narrow {
+            self.nav_open = false;
+        }
+        if !narrow || self.nav_open {
+            egui::Panel::left("nav")
+                .exact_size(if win_w < 1100.0 { 224.0 } else { 256.0 })
+                .resizable(false)
+                .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin { left: 14, right: 14, top: 18, bottom: 14 }).stroke(Stroke::new(1.0, theme::LINE)))
+                .show(ui, |ui| self.sidebar(ui, acc, t, energy));
+        }
+        let pad: i8 = if win_w < 640.0 { 12 } else if narrow { 18 } else if win_w < 1100.0 { 24 } else { 34 };
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: 34, right: 34, top: 28, bottom: 10 }))
+            .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: pad, right: pad, top: if narrow { 12 } else { 28 }, bottom: 10 }))
             .show(ui, |ui| {
+                if narrow {
+                    ui.horizontal(|ui| {
+                        if ui_kit::button(ui, if self.nav_open { "Fechar menu" } else { "Menu" }, false, acc).clicked() {
+                            self.nav_open = !self.nav_open;
+                        }
+                        ui.label(RichText::new("Jarvis").size(15.0).strong().color(theme::BRIGHT));
+                    });
+                    ui.add_space(6.0);
+                }
                 paint_grid(ui, acc);
                 // Each section arrives with a short fade and a small rise (state change, not choreography).
                 if self.view != self.view_shown {
@@ -550,7 +596,7 @@ impl JarvisApp {
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("JARVIS").font(ui_kit::display(22.0)).color(theme::BRIGHT).extra_letter_spacing(4.0));
+                    ui.label(RichText::new("Jarvis").font(ui_kit::display(22.0)).color(theme::BRIGHT));
                     ui.label(RichText::new(me.as_deref().or(d.map(|d| d.me.name.as_str())).unwrap_or("A ligar…")).monospace().size(11.0).color(theme::MUTED));
                 });
             });
@@ -558,16 +604,16 @@ impl JarvisApp {
 
             if dev {
                 Frame::new()
-                    .fill(theme::alpha(acc.main, 0.1))
-                    .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14)))
-                    .corner_radius(CornerRadius::same(4))
+                    .fill(theme::GLASS)
+                    .stroke(Stroke::new(1.0, theme::LINE))
+                    .corner_radius(CornerRadius::same(theme::R))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match d {
                             Some(d) => sprint_box(ui, d, acc),
                             None => {
-                                ui.label(RichText::new("SPRINT").font(ui_kit::display(13.0)).color(acc.light).extra_letter_spacing(2.0));
+                                ui.label(RichText::new("Sprint").font(ui_kit::display(13.0)).color(acc.light));
                                 ui.label(RichText::new(if b.loading { "A ler o Azure DevOps…" } else { "Sem dados" }).small().color(theme::MUTED));
                             }
                         }
@@ -629,7 +675,7 @@ impl JarvisApp {
                     let rect = Rect::from_min_size(pos2(r.left(), top + y), r.size());
                     ui.painter().set(
                         highlight,
-                        egui::Shape::Rect(egui::epaint::RectShape::new(rect, CornerRadius::same(4), theme::alpha(acc.main, 0.13 * shown), Stroke::new(1.0, theme::alpha(acc.main, 0.3 * shown)), StrokeKind::Inside)),
+                        egui::Shape::Rect(egui::epaint::RectShape::new(rect, CornerRadius::same(theme::R_SM), theme::alpha(acc.main, 0.12 * shown), Stroke::NONE, StrokeKind::Inside)),
                     );
                 }
             });
@@ -707,6 +753,7 @@ impl JarvisApp {
             View::Chat => ("Chat", "A análise é feita aqui, por escrito ou por voz. A implementação segue para o Claude Code ou o Antigravity."),
             View::Jarvis => ("Falar com o Jarvis", "Escreve à vontade sobre o que quiseres, ou carrega em Falar para usar a voz: perguntas, ideias, tarefas e emails (em rascunho, para enviares tu)."),
             View::Pack(_) => ("", ""),
+            View::Process => ("O meu processo", "Como trabalhas: as fases dos candidatos, o teu Excel, o que elimina um perfil e os teus modelos. O Jarvis lê isto em todas as conversas e muda quando mudares."),
             View::Translate => ("Tradução", "Falas em português e a reunião ouve noutra língua, quase em direto."),
             View::Cleanup => ("Limpeza", "Worktrees dos itens e anexos descarregados. Só limpa o que já não tem trabalho por enviar."),
             View::Settings => ("Definições", "Cor, tamanho, avisos, quem responde e voz. O Notion está em Pessoais; o que é só teu, em O meu Jarvis."),
@@ -714,7 +761,7 @@ impl JarvisApp {
         let head = if let View::Pack(i) = self.view { crate::profile::pack_tabs().get(i).map(|t| (t.title.clone(), t.about.clone())) } else { None };
         let (title, sub) = head.as_ref().map(|(a, b)| (a.as_str(), b.as_str())).unwrap_or((title, sub));
         if self.view != View::Today {
-            ui.label(RichText::new(title.to_uppercase()).heading().color(theme::BRIGHT).extra_letter_spacing(4.0));
+            ui.label(RichText::new(title).heading().color(theme::BRIGHT));
             ui.label(RichText::new(sub).color(theme::MUTED));
             paint_ticks(ui, acc);
             ui.add_space(16.0);
@@ -760,6 +807,7 @@ impl JarvisApp {
                     return;
                 }
                 View::Cleanup => return cleanup::view(ui, &mut self.cleanup_ui, acc),
+                View::Process => return settings_view::process_view(ui, acc),
                 View::Translate => return crate::translate::view(ui, &self.translator, &mut self.translate_ui, acc),
                 View::Settings => {
                     if settings_view::view(ui, acc, self.voice_ready()) {
@@ -930,6 +978,7 @@ impl JarvisApp {
         if self.last_tick.elapsed().as_secs() >= 30 {
             self.last_tick = Instant::now();
             agenda::remind(&self.agenda, &mut self.reminded);
+            crate::processo::remind_due();
         }
         for id in self.cleanup_ui.take_cleaned_items() {
             self.chats.remove_for_item(id);
@@ -1068,7 +1117,7 @@ impl JarvisApp {
                         paint_reactor(ui, Rect::from_center_size(rect.center(), vec2(52.0 * grow, 52.0 * grow)), acc, t, if v.phase == "thinking" { 1.0 } else { v.level * 1.5 }, 1.0);
                         ui.vertical(|ui| {
                             ui.add_space(8.0);
-                            ui.label(RichText::new("JARVIS").font(ui_kit::display(18.0)).color(theme::BRIGHT).extra_letter_spacing(3.0));
+                            ui.label(RichText::new("Jarvis").font(ui_kit::display(18.0)).color(theme::BRIGHT));
                             let c = match v.phase {
                                 "listening" => theme::GREEN,
                                 "speaking" => acc.light,
@@ -1204,6 +1253,9 @@ impl JarvisApp {
                 Action::SetMode(id, mode) => self.chats.set_mode(&id, mode),
                 Action::Forget(id, msg) => self.chats.undo_remember(&id, &msg),
                 Action::UndoSkill(id, msg) => self.chats.undo_skill(&id, &msg),
+                Action::UndoProcess(id, msg) => self.chats.undo_process(&id, &msg),
+                Action::ApplyExcel(id, msg) => self.chats.apply_excel(&id, &msg),
+                Action::IgnoreExcel(id, msg) => self.chats.ignore_excel(&id, &msg),
                 Action::Compact(id) => {
                     self.chats.compact(&id, chat::engine());
                 }
@@ -1268,7 +1320,7 @@ impl JarvisApp {
                                 ui.set_min_height(150.0);
                                 ui.horizontal(|ui| {
                                     ui_kit::diamond(ui, selected, if selected { acc.main } else { theme::MUTED }, 5.0);
-                                    ui.label(RichText::new(name.to_uppercase()).font(ui_kit::display(15.0)).color(if selected { theme::BRIGHT } else { theme::TEXT }).extra_letter_spacing(1.4));
+                                    ui.label(RichText::new(name).font(ui_kit::display(15.0)).color(if selected { theme::BRIGHT } else { theme::TEXT }));
                                 });
                                 ui.add_space(4.0);
                                 ui.label(RichText::new(if enabled { text } else { missing }).size(13.0).color(theme::MUTED));
@@ -1289,7 +1341,7 @@ impl JarvisApp {
                 let models = chat_view::model_options(&choice.engine);
                 let label = models.iter().find(|(id, _)| *id == choice.model).map(|(_, l)| l.clone()).unwrap_or_else(|| choice.model.clone());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("MODELO").font(ui_kit::display(11.5)).color(theme::MUTED).extra_letter_spacing(1.4));
+                    ui.label(RichText::new("Modelo").font(ui_kit::display(11.5)).color(theme::MUTED));
                     egui::ComboBox::from_id_salt("start-model").selected_text(label).width(300.0).show_ui(ui, |ui| {
                         for (id, l) in &models {
                             ui.selectable_value(&mut choice.model, id.clone(), l);
@@ -1501,7 +1553,7 @@ fn fullscreen_button(ui: &mut Ui, full: bool, acc: theme::Accent) -> egui::Respo
     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
     let h = motion::hover(ui, &r);
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(4), theme::alpha(acc.main, 0.03 + 0.1 * h), Stroke::new(1.0, theme::alpha(acc.main, 0.3 + 0.4 * h)), StrokeKind::Inside);
+    p.rect(rect, CornerRadius::same(theme::R_SM), theme::alpha(acc.main, 0.03 + 0.1 * h), Stroke::new(1.0, theme::alpha(acc.main, 0.3 + 0.4 * h)), StrokeKind::Inside);
     let c = theme::mix(theme::TEXT, theme::BRIGHT, h);
     let box_ = Rect::from_center_size(rect.center(), vec2(12.0, 12.0));
     let l = 4.0;
@@ -1528,7 +1580,7 @@ fn update_box(ui: &mut Ui, acc: theme::Accent) {
     Frame::new()
         .fill(theme::alpha(acc.main, 0.12))
         .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.45)))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1558,7 +1610,7 @@ fn sprint_box(ui: &mut Ui, d: &crate::azdo::Dashboard, acc: theme::Accent) {
         _ => (0.0, 0),
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(d.sprint.name.to_uppercase()).font(ui_kit::display(13.0)).color(acc.light).extra_letter_spacing(2.0));
+        ui.label(RichText::new(d.sprint.name.to_string()).font(ui_kit::display(13.0)).color(acc.light));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(if left == 0 { "último dia".to_owned() } else { format!("{left} {}", if left == 1 { "dia" } else { "dias" }) }).monospace().size(12.0));
         });
@@ -1569,99 +1621,52 @@ fn sprint_box(ui: &mut Ui, d: &crate::azdo::Dashboard, acc: theme::Accent) {
     let p = ui.painter();
     let edge = rect.left() + rect.width() * shown;
     let pulse = if motion::reduced() { 1.0 } else { 0.65 + 0.35 * (motion::now(ui.ctx()) as f32 * 2.4).sin().abs() };
-    let mut x = rect.left();
-    while x < rect.right() {
-        let seg = Rect::from_min_size(pos2(x, rect.top()), vec2(6.0_f32.min(rect.right() - x), 6.0));
-        let color = if x + 8.0 >= edge && x < edge {
-            theme::alpha(acc.light, pulse)
-        } else if x < edge {
-            acc.main
-        } else {
-            theme::alpha(acc.main, 0.16)
-        };
-        p.rect_filled(seg, 0.0, color);
-        x += 8.0;
-    }
+    p.rect_filled(rect, CornerRadius::same(theme::R_PILL), Color32::from_white_alpha(18));
+    let fill = Rect::from_min_max(rect.min, pos2(edge.max(rect.left() + 6.0), rect.bottom()));
+    p.rect_filled(fill, CornerRadius::same(theme::R_PILL), theme::mix(acc.main, acc.light, if motion::reduced() { 0.0 } else { pulse * 0.35 }));
     ui.label(RichText::new(format!("{} – {}", ui_kit::short_date(&d.sprint.start), ui_kit::short_date(&d.sprint.finish))).monospace().size(11.0).color(theme::MUTED));
 }
 
 /// One sidebar entry. The active highlight is drawn by the sidebar (it slides between entries); here only the hover
 /// wash, the diamond, the label and the badges.
 fn nav_item(ui: &mut Ui, label: &str, active: bool, count: Option<usize>, alert: bool, acc: theme::Accent) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let p = ui.painter();
     let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("nav-hover"), resp.hovered() && !active, 0.15, egui::emath::easing::cubic_out);
     if h > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(4), theme::alpha(acc.main, 0.06 * h));
+        p.rect_filled(rect, CornerRadius::same(theme::R_SM), Color32::from_white_alpha((10.0 * h) as u8));
     }
     let on = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("nav-active"), active, 0.22, egui::emath::easing::cubic_out);
-    let dot = pos2(rect.left() + 18.0 + 2.0 * h, rect.center().y);
-    let d = 4.0 + 1.0 * on;
-    p.add(egui::Shape::convex_polygon(
-        vec![pos2(dot.x, dot.y - d), pos2(dot.x + d, dot.y), pos2(dot.x, dot.y + d), pos2(dot.x - d, dot.y)],
-        theme::mix(theme::alpha(theme::MUTED, 0.6), acc.main, on),
-        Stroke::NONE,
-    ));
-    p.text(pos2(rect.left() + 36.0 + 3.0 * h, rect.center().y), egui::Align2::LEFT_CENTER, label.to_uppercase(), ui_kit::display(13.0), theme::mix(theme::MUTED, theme::BRIGHT, on.max(h * 0.6)));
+    // A small bar on the left marks the open section; the rest is quiet text.
+    if on > 0.01 {
+        let bar = Rect::from_min_size(pos2(rect.left() + 2.0, rect.center().y - 8.0 * on), vec2(3.0, 16.0 * on));
+        p.rect_filled(bar, CornerRadius::same(2), acc.main);
+    }
+    p.text(pos2(rect.left() + 16.0 + 2.0 * h, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.5, egui::FontFamily::Proportional), theme::mix(theme::MUTED, theme::BRIGHT, on.max(h * 0.7)));
     let mut right = rect.right() - 10.0;
     if let Some(n) = count {
         let text = n.to_string();
-        let w = 14.0 + 8.0 * text.len() as f32;
-        let badge = Rect::from_min_size(pos2(right - w, rect.center().y - 10.0), vec2(w, 20.0));
-        p.rect(badge, CornerRadius::same(2), Color32::TRANSPARENT, Stroke::new(1.0, theme::alpha(acc.main, 0.14 + 0.16 * on)), StrokeKind::Inside);
-        p.text(badge.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::monospace(11.0), theme::mix(theme::TEXT, acc.light, on));
-        right = badge.left() - 10.0;
+        let w = 16.0 + 7.0 * text.len() as f32;
+        let badge = Rect::from_min_size(pos2(right - w, rect.center().y - 9.0), vec2(w, 18.0));
+        p.rect_filled(badge, CornerRadius::same(theme::R_PILL), theme::mix(Color32::from_white_alpha(16), theme::alpha(acc.main, 0.25), on));
+        p.text(badge.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::new(11.5, egui::FontFamily::Proportional), theme::mix(theme::TEXT, acc.light, on));
+        right = badge.left() - 8.0;
     }
     if alert {
         let c = pos2(right - 4.0, rect.center().y);
-        let k = if motion::reduced() { 4.0 } else { 3.6 + 0.8 * (motion::now(ui.ctx()) as f32 * 3.0).sin().abs() };
-        p.add(egui::Shape::convex_polygon(vec![pos2(c.x, c.y - k), pos2(c.x + k, c.y), pos2(c.x, c.y + k), pos2(c.x - k, c.y)], theme::AMBER, Stroke::NONE));
+        let k = if motion::reduced() { 3.5 } else { 3.2 + 0.6 * (motion::now(ui.ctx()) as f32 * 3.0).sin().abs() };
+        p.circle_filled(c, k, theme::AMBER);
     }
     resp
 }
 
 /// The blueprint grid, plus a faint scan line that sweeps down every few seconds (HUD life, nothing to read).
-fn paint_grid(ui: &Ui, acc: theme::Accent) {
-    let rect = ui.max_rect().expand2(vec2(34.0, 28.0));
-    let p = ui.painter();
-    let line = Stroke::new(1.0, theme::alpha(acc.main, 0.035));
-    let mut x = rect.left() - rect.left().rem_euclid(32.0);
-    while x < rect.right() {
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], line);
-        x += 32.0;
-    }
-    let mut y = rect.top() - rect.top().rem_euclid(32.0);
-    while y < rect.bottom() {
-        p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], line);
-        y += 32.0;
-    }
-    if motion::reduced() {
-        return;
-    }
-    let period = 9.0;
-    let k = (motion::now(ui.ctx()) % period) as f32 / 4.5;
-    if k < 1.0 {
-        let y = rect.top() + rect.height() * motion::ease_out(k);
-        let fade = 1.0 - k;
-        for (dy, a) in [(0.0, 0.10), (-2.0, 0.05), (-6.0, 0.025), (-14.0, 0.012)] {
-            p.line_segment([pos2(rect.left(), y + dy), pos2(rect.right(), y + dy)], Stroke::new(1.0, theme::alpha(acc.main, a * fade)));
-        }
-    }
+fn paint_grid(_ui: &Ui, _acc: theme::Accent) {
+    // The blueprint grid and the scan line are gone: the background is a plain surface.
 }
 
-fn paint_ticks(ui: &mut Ui, acc: theme::Accent) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(1600.0), 14.0), Sense::hover());
-    let p = ui.painter();
-    let y = rect.bottom() - 1.0;
-    // The rule draws itself in from the left when a section opens.
-    let k = motion::tween(ui.ctx(), egui::Id::unique(("ticks", ui.ctx().data(|d| d.get_temp::<u64>(egui::Id::unique("view-seq")).unwrap_or(0)))), 1.0, 0.5, 0.0);
-    let right = rect.left() + rect.width() * k;
-    p.line_segment([pos2(rect.left(), y), pos2(right, y)], Stroke::new(1.0, theme::alpha(acc.main, 0.14)));
-    let mut x = rect.left();
-    while x <= right {
-        p.line_segment([pos2(x, y - 5.0), pos2(x, y)], Stroke::new(1.0, theme::alpha(acc.main, 0.3)));
-        x += 24.0;
-    }
+fn paint_ticks(ui: &mut Ui, _acc: theme::Accent) {
+    ui.add_space(6.0);
 }
 
 /// Concentric rotating rings with a glowing core. `phase` is the accumulated rotation (it speeds up while Jarvis
@@ -1713,15 +1718,15 @@ fn voice_button(ui: &mut Ui, on: bool, acc: theme::Accent) -> egui::Response {
     let pulse = if on && !motion::reduced() { 0.5 + 0.5 * (t * 3.0).sin().abs() } else { 0.0 };
     p.rect(
         rect,
-        CornerRadius::same(4),
-        theme::alpha(color, 0.08 + 0.08 * h + 0.06 * pulse),
-        Stroke::new(1.0, theme::alpha(color, 0.35 + 0.4 * h + 0.4 * pulse)),
+        CornerRadius::same(theme::R_SM),
+        theme::alpha(color, 0.10 + 0.08 * h + 0.06 * pulse),
+        Stroke::new(1.0, theme::alpha(color, 0.30 + 0.35 * h + 0.35 * pulse)),
         StrokeKind::Inside,
     );
     // Microphone: capsule, cradle and stand.
     let c = pos2(rect.left() + 22.0, rect.center().y - 2.0);
     let cap = Rect::from_center_size(c - vec2(0.0, 3.0), vec2(8.0, 13.0));
-    p.rect_filled(cap, CornerRadius::same(4), color);
+    p.rect_filled(cap, CornerRadius::same(theme::R_SM), color);
     motion::arc(p, c - vec2(0.0, 2.0), 7.0, 0.0, std::f32::consts::PI, Stroke::new(1.6, color));
     p.line_segment([c + vec2(0.0, 5.0), c + vec2(0.0, 9.0)], Stroke::new(1.6, color));
     p.line_segment([c + vec2(-4.0, 9.0), c + vec2(4.0, 9.0)], Stroke::new(1.6, color));
@@ -1731,8 +1736,8 @@ fn voice_button(ui: &mut Ui, on: bool, acc: theme::Accent) -> egui::Response {
     p.text(
         pos2(rect.left() + 40.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        if on { "A OUVIR · PARAR" } else { "FALAR COM O JARVIS" },
-        ui_kit::display(12.5),
+        if on { "A ouvir · parar" } else { "Falar com o Jarvis" },
+        egui::FontId::new(14.0, egui::FontFamily::Proportional),
         theme::mix(theme::TEXT, theme::BRIGHT, h),
     );
     resp.on_hover_text(if on { "Terminar a conversa por voz" } else { "Abre a conversa livre: escreve ou, lá dentro, fala por voz. Ctrl+Alt+J fala logo." })
@@ -1767,7 +1772,7 @@ fn notifications_view(ui: &mut Ui, acc: theme::Accent) {
     let list = notify::entries();
     let unread = list.iter().filter(|e| !e.read).count();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("NOTIFICAÇÕES").heading().color(theme::BRIGHT).extra_letter_spacing(3.0));
+        ui.label(RichText::new("Notificações").heading().color(theme::BRIGHT));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !list.is_empty() && ui_kit::button(ui, "Limpar", false, acc).on_hover_text("Apaga a lista").clicked() {
                 notify::clear();

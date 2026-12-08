@@ -3,6 +3,7 @@
 //! line and the detail. Nothing about any tool or team is known here.
 
 use crate::{
+    motion,
     profile::TabCfg,
     theme::{self, Accent},
     ui_kit::{self, button},
@@ -28,12 +29,18 @@ struct Kpi {
     /// The card's button: its label and what it is about (both empty: no button).
     action: String,
     action_arg: String,
+    /// The tag the filter chips select by (empty: no filter).
+    filter: String,
+    /// A second tag, for a second row of chips (e.g. free / being tested by someone).
+    filter2: String,
 }
 
 #[derive(Default)]
 struct State {
     loading: bool,
     items: Vec<Kpi>,
+    /// The filter tags in the order the pack gave them (empty: in order of appearance).
+    filters: Vec<String>,
     title: String,
     updated: String,
     error: Option<String>,
@@ -46,6 +53,11 @@ type Shared = Arc<Mutex<State>>;
 #[derive(Default)]
 pub struct Kpis {
     tabs: HashMap<String, Shared>,
+    /// The filter chips switched on, by "<pack>/<tab>" (none: every card).
+    picked: HashMap<String, Vec<String>>,
+    /// The same for the second row of chips, and the search text, by "<pack>/<tab>".
+    picked2: HashMap<String, Vec<String>>,
+    search: HashMap<String, String>,
 }
 
 fn at<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
@@ -80,8 +92,9 @@ fn load(tab: &TabCfg, state: &Shared, ctx: &egui::Context) {
         let result = run(&cfg, dir);
         let mut s = state.lock().unwrap();
         match result {
-            Ok((items, title, updated)) => {
+            Ok((items, title, updated, filters)) => {
                 s.items = items;
+                s.filters = filters;
                 s.title = title;
                 s.updated = updated;
                 s.error = None;
@@ -96,7 +109,7 @@ fn load(tab: &TabCfg, state: &Shared, ctx: &egui::Context) {
 }
 
 /// The command runs in the pack's folder with the same environment as the skills (the board variables and the token).
-fn run(cfg: &crate::profile::KpiCfg, dir: Option<std::path::PathBuf>) -> Result<(Vec<Kpi>, String, String), String> {
+fn run(cfg: &crate::profile::KpiCfg, dir: Option<std::path::PathBuf>) -> Result<(Vec<Kpi>, String, String, Vec<String>), String> {
     use std::os::windows::process::CommandExt;
     let dir = dir.ok_or("O pacote deste separador já não está ligado.")?;
     let mut words = cfg.run.split_whitespace();
@@ -128,9 +141,16 @@ fn run(cfg: &crate::profile::KpiCfg, dir: Option<std::path::PathBuf>) -> Result<
             error: text(k, &cfg.error),
             action: opt(k, &cfg.action),
             action_arg: opt(k, &cfg.action_arg),
+            filter: opt(k, &cfg.filter),
+            filter2: opt(k, &cfg.filter2),
         })
         .collect();
-    Ok((items, text(&v, &cfg.title), text(&v, &cfg.updated)))
+    let filters = if cfg.filters.is_empty() {
+        Vec::new()
+    } else {
+        at(&v, &cfg.filters).and_then(|l| l.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    };
+    Ok((items, text(&v, &cfg.title), text(&v, &cfg.updated), filters))
 }
 
 fn number(v: f64) -> String {
@@ -171,6 +191,12 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Kpis, acc: Accent) -> Option<(St
         ui_kit::hint(ui, e, true, acc);
         ui.add_space(8.0);
     }
+    if s.loading && s.items.is_empty() && s.error.is_none() {
+        motion::skeleton_cards(ui, 5);
+    }
+    if !s.loading && s.items.is_empty() && s.error.is_none() && s.at.is_some() {
+        ui_kit::quiet(ui, "Nada para mostrar por agora.", acc);
+    }
     if let Some(c) = tab.kpis.as_ref().filter(|c| c.layout == "dashboard") {
         dashboard(ui, &s.items, &c.hero, acc);
         drop(s);
@@ -180,17 +206,106 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Kpis, acc: Accent) -> Option<(St
         }
         return asked;
     }
+    // Filter chips: "Todos" plus one per tag; several can be on at once, none on means every card.
+    let filter_on = tab.kpis.as_ref().is_some_and(|c| !c.filter.is_empty());
+    let key = format!("{}/{}", tab.pack, tab.title);
+    let mut picked = st.picked.get(&key).cloned().unwrap_or_default();
+    if filter_on {
+        let mut tags: Vec<String> = s.filters.clone();
+        for k in &s.items {
+            if !k.filter.is_empty() && !tags.contains(&k.filter) {
+                tags.push(k.filter.clone());
+            }
+        }
+        picked.retain(|p| tags.contains(p));
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, &format!("Todos · {}", s.items.len()), picked.is_empty(), acc).clicked() {
+                picked.clear();
+            }
+            for t in &tags {
+                let n = s.items.iter().filter(|k| &k.filter == t).count();
+                if n > 0 && button(ui, &format!("{t} · {n}"), picked.contains(t), acc).clicked() {
+                    match picked.iter().position(|p| p == t) {
+                        Some(i) => {
+                            picked.remove(i);
+                        }
+                        None => picked.push(t.clone()),
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        st.picked.insert(key.clone(), picked.clone());
+    }
+    // Second row of chips (by `filter2`) and the search box: the cards that stay are those that match everything switched on.
+    let filter2_on = tab.kpis.as_ref().is_some_and(|c| !c.filter2.is_empty());
+    let mut picked2 = st.picked2.get(&key).cloned().unwrap_or_default();
+    if filter2_on {
+        let mut tags: Vec<String> = Vec::new();
+        for k in &s.items {
+            if !k.filter2.is_empty() && !tags.contains(&k.filter2) {
+                tags.push(k.filter2.clone());
+            }
+        }
+        picked2.retain(|p| tags.contains(p));
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Todos", picked2.is_empty(), acc).clicked() {
+                picked2.clear();
+            }
+            for t in &tags {
+                let n = s.items.iter().filter(|k| &k.filter2 == t).count();
+                if button(ui, &format!("{t} · {n}"), picked2.contains(t), acc).clicked() {
+                    match picked2.iter().position(|p| p == t) {
+                        Some(i) => {
+                            picked2.remove(i);
+                        }
+                        None => picked2.push(t.clone()),
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        st.picked2.insert(key.clone(), picked2.clone());
+    }
+    let mut query = st.search.get(&key).cloned().unwrap_or_default();
+    if filter_on || filter2_on {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Pesquisar").small().color(theme::MUTED));
+            ui.add(egui::TextEdit::singleline(&mut query).hint_text("número, título, dev, quem testa…").desired_width(380.0));
+            if !query.is_empty() && button(ui, "Limpar", false, acc).clicked() {
+                query.clear();
+            }
+        });
+        ui.add_space(8.0);
+        st.search.insert(key, query.clone());
+    }
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let shown: Vec<&Kpi> = s
+        .items
+        .iter()
+        .filter(|k| picked.is_empty() || picked.contains(&k.filter))
+        .filter(|k| picked2.is_empty() || picked2.contains(&k.filter2))
+        .filter(|k| {
+            let hay = format!("{} {} {} {}", k.label, k.detail, k.group, k.filter).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    let filter_on = filter_on || filter2_on;
+    if filter_on && shown.is_empty() {
+        ui_kit::quiet(ui, "Nada com esta seleção.", acc);
+    }
     let mut groups: Vec<&str> = Vec::new();
-    for k in &s.items {
+    for k in &shown {
         if !groups.contains(&k.group.as_str()) {
             groups.push(&k.group);
         }
     }
     for g in groups {
+        let cards: Vec<&Kpi> = shown.iter().copied().filter(|k| k.group == g).collect();
         if !g.is_empty() {
-            ui_kit::section_label(ui, g, acc.main, acc);
+            let label = if filter_on { format!("{g} ({})", cards.len()) } else { g.to_owned() };
+            ui_kit::section_label(ui, &label, acc.main, acc);
         }
-        let cards: Vec<&Kpi> = s.items.iter().filter(|k| k.group == g).collect();
         let per_row = ((ui.available_width() / 300.0).floor() as usize).clamp(1, 8);
         for row in cards.chunks(per_row) {
             ui.columns(per_row, |cols| {
@@ -226,7 +341,7 @@ fn card(ui: &mut Ui, k: &Kpi, acc: Accent) -> bool {
     ui_kit::hud_panel(ui, acc, !k.error.is_empty(), |ui| {
         ui.set_min_height(if k.action.is_empty() { 112.0 } else { 168.0 });
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(k.label.to_uppercase()).font(ui_kit::display(11.5)).color(theme::MUTED).extra_letter_spacing(1.2));
+        ui.label(RichText::new(k.label.to_string()).font(ui_kit::display(11.5)).color(theme::MUTED));
         if !k.error.is_empty() {
             ui.label(RichText::new(&k.error).small().color(theme::AMBER));
             return;
@@ -367,7 +482,7 @@ fn dashboard(ui: &mut Ui, items: &[Kpi], hero: &str, acc: Accent) {
                 for (col, k) in cols.iter_mut().zip(row) {
                     ui_kit::hud_panel(col, acc, false, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(k.label.to_uppercase()).font(ui_kit::display(11.0)).color(theme::MUTED).extra_letter_spacing(1.2));
+                        ui.label(RichText::new(k.label.to_string()).font(ui_kit::display(11.0)).color(theme::MUTED));
                         ui.label(RichText::new(big(k)).monospace().size(34.0).strong().color(acc.light));
                         if !k.detail.is_empty() {
                             ui.add(egui::Label::new(RichText::new(&k.detail).small().color(theme::MUTED)).truncate());
@@ -385,7 +500,7 @@ fn dashboard(ui: &mut Ui, items: &[Kpi], hero: &str, acc: Accent) {
             for g in groups.iter().skip(c).step_by(cols_n) {
                 ui_kit::hud_panel(col, acc, false, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(g.to_uppercase()).font(ui_kit::display(12.0)).color(acc.main).extra_letter_spacing(1.6));
+                    ui.label(RichText::new(g.to_string()).font(ui_kit::display(12.0)).color(acc.main));
                     ui.add_space(4.0);
                     for k in items.iter().filter(|k| k.group == *g) {
                         kpi_row(ui, k, acc);

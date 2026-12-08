@@ -27,11 +27,30 @@ fn num(v: Option<f64>) -> String {
 }
 
 /// List container: glass box with rows separated by hairlines.
+/// How many rows of a long list to show: `base` until the person asks for all of them (see `more_button`).
+fn visible(ui: &Ui, key: &str, total: usize, base: usize) -> usize {
+    let all = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new(("show-all", key)))).unwrap_or(false);
+    if all || total <= base { total } else { base }
+}
+
+/// "Ver mais (N)" / "Ver menos" under a list that `visible` cut.
+fn more_button(ui: &mut Ui, key: &str, total: usize, base: usize, acc: Accent) {
+    if total <= base {
+        return;
+    }
+    let id = egui::Id::new(("show-all", key));
+    let all = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let label = if all { "Ver menos".to_owned() } else { format!("Ver mais ({})", total - base) };
+    if button(ui, &label, false, acc).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !all));
+    }
+}
+
 fn list(ui: &mut Ui, acc: Accent, rows: Vec<Box<dyn FnOnce(&mut Ui) + '_>>) {
     let resp = Frame::new()
         .fill(theme::GLASS)
-        .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14)))
-        .corner_radius(CornerRadius::same(4))
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(CornerRadius::same(theme::R_SM))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -76,7 +95,7 @@ fn task_table(ui: &mut Ui, tasks: &[Task], acc: Accent) {
         ui.label(RichText::new("Sem tarefas criadas.").color(theme::FAINT));
         return;
     }
-    Frame::new().fill(theme::alpha(Color32::BLACK, 0.25)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14))).corner_radius(CornerRadius::same(2)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+    Frame::new().fill(theme::alpha(Color32::BLACK, 0.25)).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(CornerRadius::same(2)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Grid::new(ui.next_auto_id()).num_columns(4).spacing([16.0, 8.0]).show(ui, |ui| {
             for t in tasks {
@@ -90,7 +109,7 @@ fn task_table(ui: &mut Ui, tasks: &[Task], acc: Accent) {
                     id_link(ui, t.id, &t.url, acc);
                     ui.label(&t.title);
                 });
-                ui.label(RichText::new(t.state.to_uppercase()).font(display(12.0)).color(if t.state == "Done" { theme::GREEN } else { theme::MUTED }));
+                ui.label(RichText::new(t.state.to_string()).font(display(12.0)).color(if t.state == "Done" { theme::GREEN } else { theme::MUTED }));
                 ui.label(RichText::new(format!("est {} · feito {}", num(t.estimate), num(t.work_done))).monospace().color(theme::MUTED));
                 ui.end_row();
             }
@@ -131,10 +150,10 @@ fn now_panels(ui: &mut Ui, d: &Dashboard, items: &[&Item], acc: Accent) {
             ui.label(RichText::new(format!("{}Alterado {}", it.created_by.as_ref().map(|c| format!("Criado por {c}   ")).unwrap_or_default(), when(&it.changed_at))).small().color(theme::MUTED));
             if let Some(b) = &it.back {
                 ui.add_space(6.0);
-                Frame::new().fill(theme::alpha(theme::AMBER, 0.1)).stroke(Stroke::new(1.0, theme::alpha(theme::AMBER, 0.42))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                Frame::new().fill(theme::alpha(theme::AMBER, 0.1)).stroke(Stroke::new(1.0, theme::alpha(theme::AMBER, 0.42))).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("VOLTOU PARA TRÁS").font(display(13.0)).color(theme::AMBER).extra_letter_spacing(1.6));
+                        ui.label(RichText::new("Voltou para trás").font(display(13.0)).color(theme::AMBER));
                         ui.label(RichText::new(format!("{} → {}", b.from, b.to)).monospace());
                         ui.label(RichText::new(format!("{} · {}", b.by, when(&b.at))).color(theme::MUTED));
                     });
@@ -452,7 +471,7 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
         ]) {
             let c = if warn { theme::AMBER } else { acc.light };
             hud_panel(col, acc, warn, |ui| {
-                ui.label(RichText::new(label.to_uppercase()).font(display(11.5)).color(theme::MUTED).extra_letter_spacing(1.6));
+                ui.label(RichText::new(label).font(display(11.5)).color(theme::MUTED));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(counted(ui, label, &value)).monospace().size(theme::size::STAT).strong().color(c));
                     ui.label(RichText::new(small).monospace().color(theme::MUTED));
@@ -475,13 +494,13 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
             None => groups.push((t.parent_id, vec![t])),
         }
     }
-    let resp = Frame::new().fill(theme::GLASS).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.14))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+    let resp = Frame::new().fill(theme::GLASS).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Grid cells give truncating labels no width of their own: size the title column explicitly.
         let title_w = (ui.available_width() - 520.0).max(220.0);
         egui::Grid::new("hours").num_columns(5).spacing([18.0, 9.0]).striped(false).show(ui, |ui| {
             for h in ["LADO", "TAREFA", "ESTADO", "ESTIMATIVA", "WORK DONE"] {
-                ui.label(RichText::new(h).font(display(11.5)).color(theme::MUTED).extra_letter_spacing(1.6));
+                ui.label(RichText::new(h).font(display(11.5)).color(theme::MUTED));
             }
             ui.end_row();
             for (_, ts) in &groups {
@@ -500,7 +519,7 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
                     }
                 });
                 let col = parent.map(|p| p.column.as_str()).unwrap_or("");
-                ui.label(RichText::new(col.to_uppercase()).font(display(12.0)).color(column_color(col, acc)));
+                ui.label(RichText::new(col).font(display(12.0)).color(column_color(col, acc)));
                 ui.label(RichText::new(num(Some(pe))).monospace().strong());
                 ui.label(RichText::new(num(Some(pd))).monospace().strong());
                 ui.end_row();
@@ -520,7 +539,7 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
                             ui.label(RichText::new(f.join(" · ")).small().color(theme::AMBER));
                         }
                     });
-                    ui.label(RichText::new(t.state.to_uppercase()).font(display(12.0)).color(if t.state == "Done" { theme::GREEN } else { theme::MUTED }));
+                    ui.label(RichText::new(t.state.to_string()).font(display(12.0)).color(if t.state == "Done" { theme::GREEN } else { theme::MUTED }));
                     ui.label(RichText::new(num(t.estimate)).monospace());
                     ui.label(RichText::new(num(t.work_done)).monospace());
                     ui.end_row();
@@ -549,12 +568,12 @@ fn stat_tile(ui: &mut Ui, acc: Accent, label: &str, value: &str, sub: &str, warn
     Frame::new()
         .fill(if selected { theme::alpha(acc.main, 0.13) } else { theme::GLASS })
         .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, edge))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(66.0);
-            ui.label(RichText::new(label.to_uppercase()).font(display(11.0)).color(theme::MUTED).extra_letter_spacing(1.2));
+            ui.label(RichText::new(label).font(display(11.0)).color(theme::MUTED));
             ui.label(RichText::new(counted(ui, label, value)).monospace().size(theme::size::STAT).strong().color(c));
             ui.add(egui::Label::new(RichText::new(sub).small().color(theme::MUTED)).truncate());
         })
@@ -570,11 +589,12 @@ fn board_column(ui: &mut Ui, acc: Accent, title: &str, cards: &[(&Item, String, 
         quiet(ui, "Nada aqui.", acc);
         return;
     }
-    for (it, sub, warn) in cards.iter().take(8) {
+    let shown = visible(ui, title, cards.len(), 8);
+    for (it, sub, warn) in cards.iter().take(shown) {
         Frame::new()
             .fill(theme::GLASS)
             .stroke(Stroke::new(1.0, if *warn { theme::alpha(theme::AMBER, 0.42) } else { theme::alpha(acc.main, 0.14) }))
-            .corner_radius(CornerRadius::same(4))
+            .corner_radius(CornerRadius::same(theme::R_SM))
             .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -592,7 +612,5 @@ fn board_column(ui: &mut Ui, acc: Accent, title: &str, cards: &[(&Item, String, 
             });
         ui.add_space(6.0);
     }
-    if cards.len() > 8 {
-        ui.label(RichText::new(format!("+ {} (abre a secção)", cards.len() - 8)).small().color(theme::FAINT));
-    }
+    more_button(ui, title, cards.len(), 8, acc);
 }

@@ -31,9 +31,15 @@ fn with_team(own: &str, team: crate::profile::Guide) -> String {
     if team.is_empty() { own } else { format!("{own}\n\nRegras da equipa:\n{team}") }
 }
 
-const PERSONA_RH: &str = include_str!("../../docs/persona-rh.md");
-const GEMINI_NOTES_RH: &str = include_str!("../../docs/persona-rh-gemini.md");
-const CODEX_NOTES_RH: &str = include_str!("../../docs/persona-rh-codex.md");
+/// The HR assistant's rules live in a team pack (guides rh, rh_gemini, rh_codex), not in the executable. Without a
+/// pack that has them, the assistant says so instead of guessing at rules.
+const RH_NOT_INSTALLED: &str = "Estás a ajudar {nome} numa conversa pessoal. As regras do assistente de RH não estão instaladas neste PC: diz-lhe que falta um pacote de equipa com elas (Definições → Perfil e equipa → Adicionar do git) e não inventes regras de RH. Podes ajudar em tarefas gerais, sem código nem shell.";
+
+/// What the pack provides for an HR guide (rendered), or `fallback` when no active pack has it.
+fn rh_guide(g: crate::profile::Guide, fallback: &str) -> String {
+    let text = crate::profile::read_guide(g);
+    if text.is_empty() { crate::profile::render(fallback) } else { text }
+}
 
 const PERSONA_GERAL: &str = include_str!("../../docs/persona-geral.md");
 
@@ -49,14 +55,14 @@ fn persona(mode: &str) -> String {
     if mode == crate::profile::GERAL {
         crate::profile::render(PERSONA_GERAL.trim()).replace("{hoje}", &chrono::Local::now().format("%Y-%m-%d (%A)").to_string())
     } else if is_rh(mode) {
-        with_team(PERSONA_RH, crate::profile::Guide::PersonaRh)
+        with_team(&rh_guide(crate::profile::Guide::Rh, RH_NOT_INSTALLED), crate::profile::Guide::PersonaRh)
     } else {
         with_team(PERSONA, crate::profile::Guide::Persona)
     }
 }
 
 fn agy_notes(mode: &str) -> String {
-    if is_rh(mode) { crate::profile::render(GEMINI_NOTES_RH.trim()) } else { with_team(GEMINI_NOTES, crate::profile::Guide::Agy) }
+    if is_rh(mode) { rh_guide(crate::profile::Guide::RhGemini, "") } else { with_team(GEMINI_NOTES, crate::profile::Guide::Agy) }
 }
 
 /// The rules plus what the person taught Jarvis (instructions and memory), below them.
@@ -83,7 +89,7 @@ pub fn work_dir(mode: &str) -> PathBuf {
 }
 
 fn codex_notes(mode: &str) -> String {
-    crate::profile::render(if is_rh(mode) { CODEX_NOTES_RH } else { CODEX_NOTES }.trim())
+    if is_rh(mode) { rh_guide(crate::profile::Guide::RhCodex, "") } else { crate::profile::render(CODEX_NOTES.trim()) }
 }
 
 fn projects_arg() -> String {
@@ -173,7 +179,7 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_default()
 }
 
-fn claude_exe() -> PathBuf {
+pub(crate) fn claude_exe() -> PathBuf {
     let p = home().join(".local").join("bin").join("claude.exe");
     if p.exists() {
         return p;
@@ -945,7 +951,29 @@ pub fn read_marks(text: &str) -> (bool, Option<String>) {
 
 pub fn strip_marks(text: &str) -> String {
     let text = skill_re().replace_all(text, "");
+    let text = process_re().replace_all(&text, "");
+    let text = excel_re().replace_all(&text, "");
     mark_re().replace_all(&text, "").trim_end().to_owned()
+}
+
+fn process_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[\[PROCESSO:\s*([^\]\n|]+)\|([^\]\n]*)\]\]").unwrap())
+}
+
+fn excel_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[\[EXCEL:\s*([^\]\n|]+)\|([^\]\n]*)\]\]").unwrap())
+}
+
+/// The changes to the person's Excel the reply proposed ([[EXCEL: quem | o que=valor; …]] lines).
+pub fn read_excel_edits(text: &str) -> Vec<crate::xlsx_edit::Edit> {
+    excel_re().captures_iter(text).filter_map(|c| crate::xlsx_edit::parse(&c[1], &c[2])).collect()
+}
+
+/// The fields of "O meu processo" the reply asked to save ([[PROCESSO: chave | valor]] lines): (key, value).
+pub fn read_process(text: &str) -> Vec<(String, String)> {
+    process_re().captures_iter(text).map(|c| (c[1].trim().to_owned(), c[2].trim().to_owned())).filter(|(k, _)| !k.is_empty()).collect()
 }
 
 /// A personal shortcut the reply asked Jarvis to create: [[SKILL: nome | quando usar]] instructions [[/SKILL]].

@@ -151,7 +151,7 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Tables, acc: Accent) {
         ui.set_width(ui.available_width());
         egui::Grid::new(format!("pack-table-{}-{}", tab.pack, tab.title)).striped(true).num_columns(cfg.columns.len()).min_col_width(col_w).spacing([22.0, 8.0]).show(ui, |ui| {
             for c in &cfg.columns {
-                put(ui, c, RichText::new(c.title.to_uppercase()).small().color(theme::MUTED));
+                put(ui, c, RichText::new(c.title.to_string()).small().color(theme::MUTED));
             }
             ui.end_row();
             for row in &s.rows {
@@ -173,7 +173,7 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Tables, acc: Accent) {
                     let t = if c.sum {
                         RichText::new(number(s.rows.iter().filter_map(|r| r[i].1).sum())).monospace().strong().color(acc.light)
                     } else if i == 0 {
-                        RichText::new("TOTAL").small().strong().color(theme::MUTED)
+                        RichText::new("Total").small().strong().color(theme::MUTED)
                     } else {
                         RichText::new("")
                     };

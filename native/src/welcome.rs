@@ -42,7 +42,7 @@ fn title(ui: &mut Ui, text: &str, sub: &str) {
 }
 
 fn label(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).font(display(13.0)).color(theme::BRIGHT).extra_letter_spacing(1.6));
+    ui.label(RichText::new(text).font(display(13.0)).color(theme::BRIGHT));
 }
 
 fn status(ui: &mut Ui, ok: bool, yes: &str, no: &str) {
@@ -60,7 +60,7 @@ pub fn view(ui: &mut Ui, w: &mut Welcome, acc: Accent) -> bool {
         for (i, s) in STEPS.iter().enumerate() {
             let (c, filled) = if i == w.step { (acc.main, true) } else if i < w.step { (acc.light, true) } else { (theme::FAINT, false) };
             ui_kit::diamond(ui, filled, c, 4.0);
-            ui.label(RichText::new(s.to_uppercase()).font(display(11.5)).extra_letter_spacing(1.2).color(if i == w.step { theme::BRIGHT } else { theme::MUTED }));
+            ui.label(RichText::new(s.to_string()).font(display(11.5)).color(if i == w.step { theme::BRIGHT } else { theme::MUTED }));
             ui.add_space(10.0);
         }
     });

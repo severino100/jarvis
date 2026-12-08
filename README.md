@@ -8,7 +8,7 @@ O Jarvis não traz nada de nenhuma empresa. Cada equipa descreve o seu board, os
 
 - **Hoje**: o trabalho que tens e o que está livre para pegar, sprint, horas, agenda do dia, PRs, música e o que mudou no board.
 - **Conversas por item**: escolhes o motor (Claude Code, Antigravity ou Codex) e o modelo; a IA lê o item, encontra a causa no código e propõe o plano. Quando aprovas, prepara as tarefas, o worktree e um pacote de passagem; a implementação abre numa sessão nova do Claude Code, no Codex ou noutra IA.
-- **Voz**: Ctrl+Alt+J, com o Whisper (ouvir) e a Piper (falar), no PC.
+- **Voz**: duas palmas ou Ctrl+Alt+J, com o Whisper (ouvir) e a Piper (falar), no PC. Diz a hora e o tempo, abre apps, pastas, ficheiros e sites, pesquisa na web, e passa o resto à IA da tua subscrição; "pede ao Claude no browser para…" abre o Claude Code com o Claude in Chrome.
 - **Agenda** do Outlook, **PRs** do Azure Repos com comentários e "Corrigir", **tarefas** pessoais e do Notion, **limpeza** de worktrees, **horas** do sprint.
 
 ## Só subscrições, nunca pagamento por utilização

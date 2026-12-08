@@ -31,6 +31,11 @@ pub enum Action {
     Forget(String, String),
     /// "Desfazer" on a personal command the Jarvis created: conversation, message
     UndoSkill(String, String),
+    /// "Desfazer" on a field of "O meu processo" the Jarvis saved: conversation, message
+    UndoProcess(String, String),
+    /// "Aplicar" / "Ignorar" on a proposed change to the Excel: conversation, message
+    ApplyExcel(String, String),
+    IgnoreExcel(String, String),
     /// "Começar de novo" in the Jarvis page: a new free conversation (the old one stays in Chat).
     FreshJarvis,
     /// The microphone button of a free conversation: talk in this conversation (or stop talking).
@@ -93,7 +98,7 @@ fn list_entry(ui: &mut Ui, c: &Chat, active: bool, acc: Accent) -> egui::Respons
     let r = Frame::new()
         .fill(if active { theme::alpha(acc.main, 0.13) } else { theme::GLASS })
         .stroke(Stroke::new(1.0, theme::alpha(acc.main, if active { 0.3 } else { 0.1 })))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -126,7 +131,7 @@ pub fn conversation(ui: &mut Ui, c: &Chat, st: &mut ChatUi, acc: Accent, in_wind
     ui.add_space(6.0);
     let composer_h = if c.handed_off { 56.0 } else { 150.0 };
     let msgs_h = (ui.available_height() - composer_h).max(120.0);
-    Frame::new().fill(theme::alpha(Color32::BLACK, 0.18)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.1))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+    Frame::new().fill(theme::alpha(Color32::BLACK, 0.18)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.1))).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ScrollArea::vertical()
             .id_salt(("msgs", &c.id))
@@ -252,14 +257,14 @@ fn header(ui: &mut Ui, c: &Chat, st: &mut ChatUi, acc: Accent, in_window: bool, 
 }
 
 fn who(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).font(display(11.5)).color(color).extra_letter_spacing(1.6));
+    ui.label(RichText::new(text).font(display(11.5)).color(color));
 }
 
 fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) {
     match m.role.as_str() {
         "user" => {
             who(ui, if m.voice { "TU · POR VOZ" } else { "TU" }, theme::MUTED);
-            Frame::new().fill(theme::alpha(acc.main, 0.1)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.2))).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            Frame::new().fill(theme::alpha(acc.main, 0.1)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.2))).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(egui::Label::new(RichText::new(&m.text).color(theme::BRIGHT)).wrap());
             });
@@ -316,7 +321,48 @@ fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) 
                 }
             });
         }
-        "skill-undone" => {
+        "processo" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, true, acc.main, 3.5);
+                ui.add(egui::Label::new(RichText::new(format!("Guardei no teu processo — {}", m.text)).size(12.5).color(theme::MUTED)).wrap());
+                if ui.add(egui::Label::new(RichText::new("Desfazer").size(12.5).underline().color(acc.light)).sense(Sense::click())).on_hover_text("Volta ao que estava (o menu O meu processo)").clicked() {
+                    acts.push(Action::UndoProcess(c.id.clone(), m.id.clone()));
+                }
+            });
+        }
+        "excel" => {
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui_kit::diamond(ui, true, acc.main, 3.5);
+                    ui.add(egui::Label::new(RichText::new(format!("Proponho mudar o teu Excel — {}", m.text)).size(12.5).color(theme::MUTED)).wrap());
+                });
+                if let Some(why) = &m.replaced {
+                    ui.label(RichText::new(why).size(12.5).color(theme::AMBER));
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Label::new(RichText::new("Aplicar").size(12.5).underline().color(acc.light)).sense(Sense::click())).on_hover_text("Escreve no Excel (com cópia do ficheiro antes)").clicked() {
+                        acts.push(Action::ApplyExcel(c.id.clone(), m.id.clone()));
+                    }
+                    if ui.add(egui::Label::new(RichText::new("Ignorar").size(12.5).underline().color(theme::FAINT)).sense(Sense::click())).clicked() {
+                        acts.push(Action::IgnoreExcel(c.id.clone(), m.id.clone()));
+                    }
+                });
+            });
+        }
+        "excel-done" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, true, acc.main, 3.5);
+                ui.add(egui::Label::new(RichText::new(format!("{} — {}", m.replaced.as_deref().unwrap_or("Escrevi no Excel."), m.text)).size(12.5).color(theme::MUTED)).wrap());
+            });
+        }
+        "excel-ignored" => {
+            ui.horizontal_wrapped(|ui| {
+                ui_kit::diamond(ui, false, theme::FAINT, 3.5);
+                ui.label(RichText::new("Ignorado:").size(12.5).color(theme::FAINT));
+                ui.add(egui::Label::new(RichText::new(&m.text).size(12.5).strikethrough().color(theme::FAINT)).wrap());
+            });
+        }
+        "skill-undone" | "processo-undone" => {
             ui.horizontal_wrapped(|ui| {
                 ui_kit::diamond(ui, false, theme::FAINT, 3.5);
                 ui.label(RichText::new("Desfeito:").size(12.5).color(theme::FAINT));
@@ -409,7 +455,7 @@ fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) 
                 let w = (ui.available_width() - 360.0).max(40.0) / 2.0;
                 let (l, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
                 ui.painter().line_segment([l.left_center(), l.right_center()], Stroke::new(1.0, theme::alpha(acc.main, 0.4)));
-                ui.label(RichText::new(m.text.to_uppercase()).font(display(11.0)).color(acc.light).extra_letter_spacing(1.2));
+                ui.label(RichText::new(m.text.to_string()).font(display(11.0)).color(acc.light));
                 let (r, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
                 ui.painter().line_segment([r.left_center(), r.right_center()], Stroke::new(1.0, theme::alpha(acc.main, 0.4)));
             });

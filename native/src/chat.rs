@@ -425,6 +425,49 @@ impl Chats {
         });
     }
 
+    /// "Desfazer" on a "Guardei … (processo)" note: the field goes back to what it was.
+    pub fn undo_process(&self, id: &str, msg_id: &str) {
+        self.edit(id, true, |c| {
+            if let Some(m) = c.messages.iter_mut().find(|m| m.id == msg_id && m.role == "processo") {
+                crate::processo::restore(m.worktree.as_deref().unwrap_or_default(), m.replaced.as_deref().unwrap_or_default());
+                m.role = "processo-undone".into();
+            }
+        });
+    }
+
+    /// "Aplicar" on the card of a proposed Excel change: writes it (with a copy first) and says how it went on the card.
+    pub fn apply_excel(&self, id: &str, msg_id: &str) {
+        self.edit(id, true, |c| {
+            if let Some(m) = c.messages.iter_mut().find(|m| m.id == msg_id && m.role == "excel") {
+                let edit = m.worktree.as_deref().and_then(|j| serde_json::from_str::<crate::xlsx_edit::Edit>(j).ok());
+                match edit.map(|e| crate::xlsx_edit::apply(&e)) {
+                    Some(Ok(done)) => {
+                        m.role = "excel-done".into();
+                        m.replaced = Some(done);
+                    }
+                    Some(Err(why)) => m.replaced = Some(format!("Não escrevi: {why}")),
+                    None => m.replaced = Some("Não escrevi: não percebi a alteração".into()),
+                }
+            }
+        });
+    }
+
+    /// "Ignorar" on that card.
+    pub fn ignore_excel(&self, id: &str, msg_id: &str) {
+        self.edit(id, true, |c| {
+            if let Some(m) = c.messages.iter_mut().find(|m| m.id == msg_id && m.role == "excel") {
+                m.role = "excel-ignored".into();
+            }
+        });
+    }
+
+    /// A new conversation in the rh mode (the personal assistant), for the interview of "O meu processo".
+    pub fn create_rh(&self, title: &str) -> String {
+        let id = self.create(Some(title.into()), None, None);
+        self.edit(&id, true, |c| c.mode = Some(crate::profile::RH.into()));
+        id
+    }
+
     pub fn undo_remember(&self, id: &str, msg_id: &str) {
         self.edit(id, true, |c| {
             if let Some(m) = c.messages.iter_mut().find(|m| m.id == msg_id && m.role == "remembered") {
@@ -623,6 +666,8 @@ Mensagem de {}:
                 let mut remember = Vec::new();
                 let mut new_tasks = Vec::new();
                 let mut new_skills = Vec::new();
+                let mut process = Vec::new();
+                let mut excel = Vec::new();
                 for (k, m) in c.messages.iter_mut().enumerate() {
                     m.live = false;
                     for t in &mut m.tools {
@@ -639,6 +684,8 @@ Mensagem de {}:
                         remember.extend(brain::read_remember(&m.text));
                         new_tasks.extend(brain::read_tasks(&m.text));
                         new_skills.extend(brain::read_skills(&m.text));
+                        process.extend(brain::read_process(&m.text));
+                        excel.extend(brain::read_excel_edits(&m.text));
                         m.text = brain::strip_marks(&m.text);
                     }
                 }
@@ -654,6 +701,18 @@ Mensagem de {}:
                         let t = crate::tasks::add_from_chat(&title, due.clone());
                         let when = due.map(|d| format!(" (para {})", d.get(5..).unwrap_or(&d).replace('-', "/"))).unwrap_or_default();
                         c.messages.insert(before + j, Msg { worktree: Some(t.id), ..msg("task", format!("{title}{when}")) });
+                    }
+                    // "As minhas fases são…": a field of "O meu processo", with "Desfazer" (the text before in `replaced`).
+                    let before = c.messages.len().saturating_sub(1);
+                    for (j, (key, value)) in process.iter().enumerate() {
+                        if let Some(ch) = crate::processo::apply(key, value) {
+                            c.messages.insert(before + j, Msg { worktree: Some(ch.key), replaced: Some(ch.previous), ..msg("processo", ch.text) });
+                        }
+                    }
+                    // A proposed change to the Excel: a card with Aplicar / Ignorar; nothing is written before Aplicar.
+                    let before = c.messages.len().saturating_sub(1);
+                    for (j, e) in excel.iter().enumerate() {
+                        c.messages.insert(before + j, Msg { worktree: serde_json::to_string(e).ok(), ..msg("excel", crate::xlsx_edit::describe(e)) });
                     }
                     // "A partir de agora, quando eu disser…": a personal skill in eu\skills, with "Desfazer".
                     let before = c.messages.len().saturating_sub(1);
@@ -764,6 +823,8 @@ Mensagem de {}:
                 msg("remembered", "assina sempre os emails e mensagens como Rita"),
                 Msg { worktree: Some("triagem".into()), ..msg("skill", "/eu:triagem: Quando Rita disser 'triagem': avalia os perfis colados contra a vaga e faz uma tabela") },
                 msg("forgotten", "usa sempre o tratamento por você"),
+                Msg { replaced: Some("Não escrevi: o Excel está aberto neste ficheiro".into()), worktree: Some("{}".into()), ..msg("excel", "Marta Lopes — situacao: Contactada por InMail · contacto: 2026-11-23") },
+                Msg { replaced: Some("Escrevi na linha 14 do Excel. Cópia do ficheiro antes da alteração: eu\\copias\\Candidatos.xlsx".into()), ..msg("excel-done", "Rui Costa — situacao: Entrevista") },
                 Msg { tokens: Some(12100), ..msg("note", "Concluído em 6 s · 12,1 mil tokens · claude-sonnet") },
             ];
         });

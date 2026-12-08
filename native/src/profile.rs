@@ -202,6 +202,12 @@ pub struct KpiCfg {
     /// groups as panels side by side, one line per KPI with its trend.
     pub layout: String,
     pub hero: String,
+    /// Filter chips above the cards: `filter` is the path of each card's tag (e.g. its sprint), `filters` the optional path of the
+    /// top-level list of tags in the order to show them. "Todos" plus one chip per tag; several tags can be on at once.
+    pub filter: String,
+    pub filters: String,
+    /// A second row of chips: the path of each card's second tag (e.g. free / being tested). Also switches the search box on.
+    pub filter2: String,
 }
 
 /// One thing a pack tab can do: ask the AI (`prompt`) or open a link or file (`open`). `{input}` is what the person types in
@@ -293,6 +299,11 @@ pub struct Guides {
     pub persona: String,
     /// Team rules for the HR conversations. Without it, an HR-only person (no dev mode) gets `persona`.
     pub persona_rh: String,
+    /// The HR assistant's own rules (what Jarvis used to carry inside the executable), and its notes for Antigravity and
+    /// Codex. Only the pack that sets them provides them; without any, Jarvis says the HR rules are not installed.
+    pub rh: String,
+    pub rh_gemini: String,
+    pub rh_codex: String,
     /// Extra notes for Antigravity.
     pub agy: String,
     /// How to prepare an implementation (tasks, worktrees, hand-off package).
@@ -504,6 +515,10 @@ pub fn plugin_dirs() -> Vec<PathBuf> {
 pub enum Guide {
     Persona,
     PersonaRh,
+    /// The HR assistant's rules and its Antigravity / Codex notes, from the pack's `rh*` guides (never `persona`).
+    Rh,
+    RhGemini,
+    RhCodex,
     Agy,
     Prepare,
     Test,
@@ -520,6 +535,9 @@ pub fn guides(g: Guide) -> Vec<PathBuf> {
                 // A dev pack's rules (branches, repositories) do not belong in an HR conversation.
                 Guide::PersonaRh if p.m.guides.persona_rh.is_empty() && !dev() => p.m.guides.persona,
                 Guide::PersonaRh => p.m.guides.persona_rh,
+                Guide::Rh => p.m.guides.rh,
+                Guide::RhGemini => p.m.guides.rh_gemini,
+                Guide::RhCodex => p.m.guides.rh_codex,
                 Guide::Agy => p.m.guides.agy,
                 Guide::Prepare => p.m.guides.prepare,
                 Guide::Test => p.m.guides.test,

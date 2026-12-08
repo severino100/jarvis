@@ -49,6 +49,10 @@ pub struct Settings {
     pub jarvis_chat: String,
     /// The microphone the voice listens to, by the name Windows gives it; empty: the Windows default.
     pub mic: String,
+    /// Two claps open the voice (the microphone listens for them while no conversation is on).
+    pub claps: bool,
+    /// Where "que tempo faz?" looks when no place is said; empty: Lisboa.
+    pub city: String,
     /// Tradução em reuniões (translate.rs): the Soniox and ElevenLabs keys, encrypted (DPAPI) and in base64.
     pub soniox_key: String,
     pub elevenlabs_key: String,
@@ -83,6 +87,8 @@ impl Default for Settings {
             music_window: false,
             jarvis_chat: String::new(),
             mic: String::new(),
+            claps: true,
+            city: String::new(),
             soniox_key: String::new(),
             elevenlabs_key: String::new(),
             translate_lang: "en".into(),
@@ -139,7 +145,8 @@ pub fn vendor_dir() -> PathBuf {
         return PathBuf::from(v);
     }
     let local = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("Jarvis").join("vendor");
-    let has_voice = |v: &PathBuf| v.join("models").exists() || v.join("piper").exists();
+    // A half-done download (the .zip files, an empty whisper folder) is not an installed voice.
+    let has_voice = |v: &PathBuf| v.join("whisper").join("Release").join("whisper-cli.exe").exists() || v.join("whisper").join("whisper-cli.exe").exists();
     if has_voice(&local) {
         return local;
     }

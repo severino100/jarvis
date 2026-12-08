@@ -575,28 +575,57 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
             return;
         };
         // The numbers first, like a dashboard; the cards follow.
-        let waiting: usize = d.active.iter().map(|p| p.open_threads.len()).sum();
-        let approved = d.active.iter().filter(|p| p.reviewers.iter().any(|r| r.vote >= 5)).count();
+        // Repository filter (API, App…): only shown when there is more than one.
+        let fid = egui::Id::unique("prs-repo-filter");
+        let mut repos: Vec<String> = d.to_review.iter().map(|p| p.repo.clone()).chain(d.active.iter().map(|p| p.repo.clone())).chain(d.recent.iter().map(|r| r.repo.clone())).collect();
+        repos.sort();
+        repos.dedup();
+        let mut sel: Option<String> = ui.data(|m| m.get_temp(fid)).filter(|r: &String| repos.contains(r));
+        if repos.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, "Todos", sel.is_none(), acc).clicked() {
+                    sel = None;
+                }
+                for r in &repos {
+                    if button(ui, r, sel.as_deref() == Some(r.as_str()), acc).clicked() {
+                        sel = Some(r.clone());
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        ui.data_mut(|m| match &sel {
+            Some(r) => {
+                m.insert_temp(fid, r.clone());
+            }
+            None => m.remove::<String>(fid),
+        });
+        let keep = |repo: &str| sel.as_deref().map_or(true, |r| r == repo);
+        let to_review: Vec<&Pr> = d.to_review.iter().filter(|p| keep(&p.repo)).collect();
+        let active: Vec<&Pr> = d.active.iter().filter(|p| keep(&p.repo)).collect();
+        let recent: Vec<&Recent> = d.recent.iter().filter(|r| keep(&r.repo)).collect();
+        let waiting: usize = active.iter().map(|p| p.open_threads.len()).sum();
+        let approved = active.iter().filter(|p| p.reviewers.iter().any(|r| r.vote >= 5)).count();
         let tiles = [
-            ("Para rever", d.to_review.len().to_string(), format!("{} sem o teu voto", d.to_review.iter().filter(|p| p.my_vote == 0).count()), false),
-            ("Os meus abertos", d.active.len().to_string(), format!("{approved} com aprovação"), false),
+            ("Para rever", to_review.len().to_string(), format!("{} sem o teu voto", to_review.iter().filter(|p| p.my_vote == 0).count()), false),
+            ("Os meus abertos", active.len().to_string(), format!("{approved} com aprovação"), false),
             ("Comentários por resolver", waiting.to_string(), if waiting > 0 { "nos teus PRs".to_owned() } else { "nada à espera".to_owned() }, waiting > 0),
-            ("Fechados", d.recent.len().to_string(), "recentemente".to_owned(), false),
+            ("Fechados", recent.len().to_string(), "recentemente".to_owned(), false),
         ];
         ui.columns(tiles.len(), |cols| {
             for (col, (label, value, sub, warn)) in cols.iter_mut().zip(tiles) {
                 ui_kit::hud_panel(col, acc, warn, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(label.to_uppercase()).font(display(11.0)).color(theme::MUTED).extra_letter_spacing(1.2));
+                    ui.label(RichText::new(label).font(display(11.0)).color(theme::MUTED));
                     ui.label(RichText::new(value).monospace().size(theme::size::STAT).strong().color(if warn { theme::AMBER } else { acc.light }));
                     ui.add(egui::Label::new(RichText::new(sub).small().color(theme::MUTED)).truncate());
                 });
             }
         });
         ui.add_space(12.0);
-        if !d.to_review.is_empty() {
-            ui_kit::section_label(ui, &format!("Para rever · {}", d.to_review.len()), acc.main, acc);
-            for pr in &d.to_review {
+        if !to_review.is_empty() {
+            ui_kit::section_label(ui, &format!("Para rever · {}", to_review.len()), acc.main, acc);
+            for pr in &to_review {
                 ui_kit::hud_panel(ui, acc, false, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(format!("!{}", pr.id)).monospace().color(acc.main));
@@ -631,11 +660,11 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                 ui.add_space(10.0);
             }
         }
-        ui_kit::section_label(ui, &format!("Os meus · {}", d.active.len()), acc.main, acc);
-        if d.active.is_empty() {
+        ui_kit::section_label(ui, &format!("Os meus · {}", active.len()), acc.main, acc);
+        if active.is_empty() {
             ui_kit::quiet(ui, "Não tens PRs abertos.", acc);
         }
-        for pr in &d.active {
+        for pr in &active {
             ui_kit::hud_panel(ui, acc, !pr.open_threads.is_empty(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("!{}", pr.id)).monospace().color(acc.main));
@@ -665,7 +694,7 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                 }
                 if !pr.open_threads.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{} COMENTÁRIO{} POR RESOLVER", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })).font(display(12.5)).color(theme::AMBER).extra_letter_spacing(1.4));
+                    ui.label(RichText::new(format!("{} COMENTÁRIO{} POR RESOLVER", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })).font(display(12.5)).color(theme::AMBER));
                     for t in &pr.open_threads {
                         ui.separator();
                         ui.horizontal(|ui| {
@@ -706,9 +735,9 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
             });
             ui.add_space(10.0);
         }
-        if !d.recent.is_empty() {
+        if !recent.is_empty() {
             ui_kit::section_label(ui, "Fechados recentemente", acc.main, acc);
-            for r in d.recent.iter().take(10) {
+            for r in recent.iter().take(10) {
                 ui.horizontal(|ui| {
                     if ui.link(RichText::new(format!("!{}", r.id)).monospace()).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&r.url));
