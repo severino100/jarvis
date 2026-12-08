@@ -19,6 +19,7 @@ mod system;
 mod sysmon;
 mod tasks;
 mod voice;
+mod translate;
 mod board;
 mod brain;
 mod chat;

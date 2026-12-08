@@ -23,6 +23,8 @@ O Jarvis usa o Claude Code, o Antigravity e o Codex com a conta e a subscrição
 
 Compras feitas fora do Jarvis (créditos extra no ChatGPT ou na conta Google) dependem das definições de cada conta: deixa-as desligadas.
 
+A única exceção é a **Tradução** (falar em português e a reunião ouvir noutra língua): usa o Soniox, pago por utilização com saldo pré-pago, e o ElevenLabs, por subscrição, com chaves que tu próprio guardas nesse ecrã. Só corre enquanto a ligares, e o ecrã avisa que é paga.
+
 ## Do que precisas
 
 - Windows 10/11.
