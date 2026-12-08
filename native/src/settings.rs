@@ -53,6 +53,16 @@ pub struct Settings {
     pub claps: bool,
     /// Where "que tempo faz?" looks when no place is said; empty: Lisboa.
     pub city: String,
+    /// Tradução em reuniões (translate.rs): the Soniox and ElevenLabs keys, encrypted (DPAPI) and in base64.
+    pub soniox_key: String,
+    pub elevenlabs_key: String,
+    /// The language the translation speaks (a code of `translate::LANGS`).
+    pub translate_lang: String,
+    /// The ElevenLabs voice (id, and its name for the screen).
+    pub translate_voice: String,
+    pub translate_voice_name: String,
+    /// The audio output the translation is spoken on, by the name Windows gives it; empty: the Windows default.
+    pub translate_out: String,
 }
 
 impl Default for Settings {
@@ -79,6 +89,12 @@ impl Default for Settings {
             mic: String::new(),
             claps: true,
             city: String::new(),
+            soniox_key: String::new(),
+            elevenlabs_key: String::new(),
+            translate_lang: "en".into(),
+            translate_voice: String::new(),
+            translate_voice_name: String::new(),
+            translate_out: String::new(),
         }
     }
 }
