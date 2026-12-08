@@ -78,7 +78,7 @@ As instruções e a memória juntam-se a todas as conversas (dev, rh e geral) de
 
 ## O menu
 
-- **Hoje**, **Tarefas**, **Pessoais**, **PRs**, **Chat** e **Limpeza**. Os nomes: "Tarefas" é o board (`View::Work`, `views::work`) e "Pessoais" é a lista pessoal e o Notion (`View::Tasks`, `tasks.rs`).
+- **Hoje**, **Tarefas**, **Pessoais**, **PRs**, **Chat**, **Tradução** e **Limpeza**. Os nomes: "Tarefas" é o board (`View::Work`, `views::work`) e "Pessoais" é a lista pessoal e o Notion (`View::Tasks`, `tasks.rs`).
 - **Tarefas** é um painel: números em cima (clicar num abre só essa secção, clicar outra vez volta ao quadro) e por baixo um quadro de colunas com cartões compactos; junta, em secções,, o que antes eram Agora, Revisão e QA, Refined livre e Horas do sprint: *Atribuídas a mim em Refined* (`azdo::mine_refined_items`), *A fazer agora* (In Progress e os devolvidos pelo QA, mais as planeadas para mim), *Livres para pegar* (Planned sem dono neste sprint e Refined sem dono, mesmo fora do sprint), *Revisão e QA* e *Horas do sprint*. Os nomes antigos de `JARVIS_SHOT_VIEW` (`now`, `review`, `refined`, `hours`) abrem esta página.
 - **Agenda** já não é entrada do menu: é o botão pequeno "Agenda" antes de "Atualizar", no fundo do menu.
 - **Falar com o Jarvis** (o botão grande por baixo do sprint) abre a conversa livre (modo `geral`); lá dentro, o botão **Falar** liga a voz (Whisper e Piper, `voice.rs`) nessa conversa, e tudo o que se diz vai para a IA, sobre qualquer assunto (`Voice::talk_in`: sem os atalhos do board). Ctrl+Alt+J e o menu da bandeja continuam a falar logo.
@@ -247,6 +247,17 @@ O resto que já poupa: sem subagentes, o Jarvis lê o item antes (a primeira vol
 `sound.rs`: som de arranque original, sintetizado, ou um ficheiro do utilizador (Definições → Som ao arrancar). `jarvis.exe --sound-wav <ficheiro>` grava o som original num WAV sem o tocar; uma cópia está em `../assets/arranque.wav`.
 
 `music.rs`: o que está a tocar no Windows (Spotify, Apple Music ou outro), pelos controlos de multimédia do sistema; sem contas nem login.
+
+## Tradução em reuniões
+
+`translate.rs` (`View::Translate`): o que dizes em português sai falado noutra língua (inglês, espanhol, francês, alemão, chinês ou árabe) na saída de áudio que escolheres. Para uma reunião ouvir, instala um cabo de áudio virtual (por exemplo o VB-CABLE), escolhe "CABLE Input" no ecrã Tradução e "CABLE Output" como microfone no Teams ou no Zoom.
+
+- **Microfone** (o das Definições → Voz), em pedaços de 40 ms a 16 kHz.
+- **Soniox** (`wss://stt-rt.soniox.com/transcribe-websocket`, modelo `stt-rt-v6`): transcrição e tradução na mesma ligação, com deteção de fim de frase. As palavras traduzidas finais são cortadas em frases (`Assembler`); o que ficar sem ponto final sai no fim da fala ou ao fim de 1,2 s.
+- **ElevenLabs** (`POST /v1/text-to-speech/{voz}/stream`, modelo `eleven_flash_v2_5`, PCM a 24 kHz): cada frase é falada à medida que o áudio chega. A voz escolhe-se da lista da conta (`/v2/voices`); uma voz clonada aparece lá como as outras.
+- O ecrã mostra o tempo "da frase ao som" da última frase, medido no PC.
+
+`Interpreter` (fala → frases traduzidas) e `Speaker` (frase → áudio) são os dois pontos de troca: outro fornecedor implementa um deles e o resto fica igual. As chaves ficam cifradas (DPAPI) em `state-native.json`. É a única parte paga por utilização do Jarvis (ver o README principal).
 
 ## Codex
 

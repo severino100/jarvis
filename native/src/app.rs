@@ -41,18 +41,21 @@ pub enum View {
     Cleanup,
     /// "O meu processo" (rh mode): the stages, the Excel, the criteria, the follow-ups and the templates.
     Process,
+    /// Tradução em reuniões: what is said in Portuguese, spoken in another language (translate.rs).
+    Translate,
     /// A tab a team pack adds (`[[tab]]`): the index in `profile::pack_tabs`.
     Pack(usize),
     Settings,
 }
 
-const NAV: [(View, &str); 7] = [
+const NAV: [(View, &str); 8] = [
     (View::Today, "Hoje"),
     (View::Work, "Tarefas"),
     (View::Tasks, "Pessoais"),
     (View::Prs, "PRs"),
     (View::Chat, "Chat"),
     (View::Process, "O meu processo"),
+    (View::Translate, "Tradução"),
     (View::Cleanup, "Limpeza"),
 ];
 
@@ -142,6 +145,8 @@ pub struct JarvisApp {
     hours_ui: views::HoursUi,
     pack_ui: crate::pack_tab::PackUi,
     voice: Voice,
+    translator: crate::translate::Translator,
+    translate_ui: crate::translate::TranslateUi,
     reminded: std::collections::HashSet<String>,
     last_board: Option<Instant>,
     last_prs: u64,
@@ -177,6 +182,7 @@ fn view_from(name: &str) -> View {
         "prs" => View::Prs,
         "cleanup" => View::Cleanup,
         "process" | "processo" => View::Process,
+        "translate" => View::Translate,
         "settings" => View::Settings,
         "jarvis" => View::Jarvis,
         n if n.starts_with("pack") => View::Pack(n[4..].parse().unwrap_or(0)),
@@ -237,6 +243,8 @@ impl JarvisApp {
             hours_ui: views::HoursUi::default(),
             pack_ui: Default::default(),
             voice: Voice::new(cc.egui_ctx.clone(), chats.clone(), board),
+            translator: crate::translate::Translator::new(cc.egui_ctx.clone()),
+            translate_ui: Default::default(),
             reminded: Default::default(),
             last_board: None,
             last_prs: 0,
@@ -746,6 +754,7 @@ impl JarvisApp {
             View::Jarvis => ("Falar com o Jarvis", "Escreve à vontade sobre o que quiseres, ou carrega em Falar para usar a voz: perguntas, ideias, tarefas e emails (em rascunho, para enviares tu)."),
             View::Pack(_) => ("", ""),
             View::Process => ("O meu processo", "Como trabalhas: as fases dos candidatos, o teu Excel, o que elimina um perfil e os teus modelos. O Jarvis lê isto em todas as conversas e muda quando mudares."),
+            View::Translate => ("Tradução", "Falas em português e a reunião ouve noutra língua, quase em direto."),
             View::Cleanup => ("Limpeza", "Worktrees dos itens e anexos descarregados. Só limpa o que já não tem trabalho por enviar."),
             View::Settings => ("Definições", "Cor, tamanho, avisos, quem responde e voz. O Notion está em Pessoais; o que é só teu, em O meu Jarvis."),
         };
@@ -799,6 +808,7 @@ impl JarvisApp {
                 }
                 View::Cleanup => return cleanup::view(ui, &mut self.cleanup_ui, acc),
                 View::Process => return settings_view::process_view(ui, acc),
+                View::Translate => return crate::translate::view(ui, &self.translator, &mut self.translate_ui, acc),
                 View::Settings => {
                     if settings_view::view(ui, acc, self.voice_ready()) {
                         let s = settings::load();
@@ -1024,65 +1034,6 @@ impl JarvisApp {
         self.open_window(&id);
     }
 
-    /// Below the board on Hoje: today's meetings, open personal tasks and PRs waiting on me.
-    fn today_extras(&mut self, ui: &mut Ui, acc: theme::Accent, go: &mut Option<View>) {
-        ui.add_space(12.0);
-        let meetings = agenda::today_left(&self.agenda);
-        let todos: Vec<tasks::Todo> = {
-            let _ = self.tasks_ui.open_count();
-            tasks::open_list()
-        };
-        let pr_waiting: Vec<(String, i64, usize)> =
-            self.prs.with(|p| p.data.as_ref().map(|d| d.active.iter().filter(|x| !x.open_threads.is_empty()).map(|x| (x.title.clone(), x.id, x.open_threads.len())).collect()).unwrap_or_default());
-        ui.columns(3, |cols| {
-            ui_kit::section_label(&mut cols[0], "Agenda de hoje", acc.main, acc);
-            if meetings.is_empty() {
-                ui_kit::quiet(&mut cols[0], "Sem mais reuniões hoje.", acc);
-            }
-            for e in meetings.iter().take(5) {
-                let r = ui_kit::hud_panel(&mut cols[0], acc, false, |ui| {
-                    ui.label(RichText::new(e.start_at().map(|s| s.format("%H:%M").to_string()).unwrap_or_default()).monospace().color(acc.light));
-                    ui.add(egui::Label::new(RichText::new(&e.subject).strong().color(theme::BRIGHT)).truncate());
-                    if let Some(u) = e.teams_url() {
-                        if ui_kit::button(ui, "Entrar no Teams", false, acc).clicked() {
-                            brain::open(u);
-                        }
-                    }
-                });
-                let _ = r;
-                cols[0].add_space(6.0);
-            }
-            ui_kit::section_label(&mut cols[1], "Tarefas", acc.main, acc);
-            if todos.is_empty() {
-                ui_kit::quiet(&mut cols[1], "Sem tarefas pessoais abertas.", acc);
-            }
-            for t in todos.iter().take(6) {
-                cols[1].horizontal(|ui| {
-                    ui_kit::diamond(ui, false, acc.main, 4.0);
-                    ui.add(egui::Label::new(RichText::new(&t.title).color(theme::TEXT)).truncate());
-                });
-            }
-            if !todos.is_empty() && ui_kit::button(&mut cols[1], "Ver tarefas", false, acc).clicked() {
-                *go = Some(View::Tasks);
-            }
-            ui_kit::section_label(&mut cols[2], "PRs com comentários", acc.main, acc);
-            if pr_waiting.is_empty() {
-                ui_kit::quiet(&mut cols[2], "Nenhum PR à tua espera.", acc);
-            }
-            for (title, id, n) in &pr_waiting {
-                cols[2].horizontal(|ui| {
-                    ui.label(RichText::new(format!("!{id}")).monospace().color(theme::AMBER));
-                    ui.add(egui::Label::new(RichText::new(format!("{title} · {n} por resolver")).color(theme::TEXT)).truncate());
-                });
-            }
-            if !pr_waiting.is_empty() && ui_kit::button(&mut cols[2], "Ver PRs", false, acc).clicked() {
-                *go = Some(View::Prs);
-            }
-        });
-    }
-
-    /// The music player in a small window always on top (Definições keep it open across restarts). Closing it, or
-    /// "Voltar ao Hoje", puts the Música block back on Hoje.
     fn music_window(&mut self, ctx: &egui::Context, acc: theme::Accent) {
         if !settings::load().music_window {
             return;
