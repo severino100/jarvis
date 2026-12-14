@@ -31,6 +31,8 @@ type Shared = Arc<Mutex<State>>;
 #[derive(Default)]
 pub struct Tables {
     tabs: HashMap<String, Shared>,
+    /// Active sort column and descending flag, by "<pack>/<tab>".
+    sort: HashMap<String, (usize, bool)>,
 }
 
 fn at<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
@@ -145,43 +147,80 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Tables, acc: Accent) {
         }
         return;
     }
+    let key = format!("{}/{}", tab.pack, tab.title);
+    let mut sort = st.sort.get(&key).copied();
+    let mut rows = s.rows.clone();
+    if let Some((col, desc)) = sort {
+        if col < cfg.columns.len() {
+            rows.sort_by(|a, b| {
+                let ord = match (a[col].1, b[col].1) {
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                    _ => a[col].0.to_lowercase().cmp(&b[col].0.to_lowercase()),
+                };
+                if desc { ord.reverse() } else { ord }
+            });
+        }
+    }
     let n = cfg.columns.len().max(1) as f32;
-    let col_w = ((ui.available_width() - 70.0 - 22.0 * (n - 1.0)) / n).max(60.0);
+    let col_w = ((ui.available_width() - 70.0 - 22.0 * (n - 1.0)) / n).max(96.0);
     ui_kit::hud_panel(ui, acc, false, |ui| {
         ui.set_width(ui.available_width());
-        egui::Grid::new(format!("pack-table-{}-{}", tab.pack, tab.title)).striped(true).num_columns(cfg.columns.len()).min_col_width(col_w).spacing([22.0, 8.0]).show(ui, |ui| {
-            for c in &cfg.columns {
-                put(ui, c, RichText::new(c.title.to_string()).small().color(theme::MUTED));
-            }
-            ui.end_row();
-            for row in &s.rows {
+        egui::ScrollArea::horizontal().id_salt(format!("pack-table-scroll-{}", key)).show(ui, |ui| {
+            egui::Grid::new(format!("pack-table-{}-{}", tab.pack, tab.title)).striped(true).num_columns(cfg.columns.len()).min_col_width(col_w).spacing([22.0, 8.0]).show(ui, |ui| {
                 for (i, c) in cfg.columns.iter().enumerate() {
-                    let (text, n) = &row[i];
-                    let t = if n.is_some_and(|n| n == 0.0) {
-                        RichText::new("·").color(theme::MUTED)
-                    } else if i == 0 {
-                        RichText::new(text).strong().color(theme::BRIGHT)
-                    } else {
-                        RichText::new(text).monospace()
+                    let arrow = match sort {
+                        Some((col, false)) if col == i => " ▲",
+                        Some((col, true)) if col == i => " ▼",
+                        _ => "",
                     };
-                    put(ui, c, t);
+                    let lbl = RichText::new(format!("{}{}", c.title, arrow)).small().strong().color(if sort.is_some_and(|(col, _)| col == i) { acc.main } else { theme::MUTED });
+                    let clicked = if right(c) {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(egui::Label::new(lbl).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()).inner
+                    } else {
+                        ui.add(egui::Label::new(lbl).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    };
+                    if clicked {
+                        sort = match sort {
+                            Some((col, false)) if col == i => Some((i, true)),
+                            Some((col, true)) if col == i => None,
+                            _ => Some((i, false)),
+                        };
+                    }
                 }
                 ui.end_row();
-            }
-            if cfg.columns.iter().any(|c| c.sum) {
-                for (i, c) in cfg.columns.iter().enumerate() {
-                    let t = if c.sum {
-                        RichText::new(number(s.rows.iter().filter_map(|r| r[i].1).sum())).monospace().strong().color(acc.light)
-                    } else if i == 0 {
-                        RichText::new("Total").small().strong().color(theme::MUTED)
-                    } else {
-                        RichText::new("")
-                    };
-                    put(ui, c, t);
+                for row in &rows {
+                    for (i, c) in cfg.columns.iter().enumerate() {
+                        let (text, n) = &row[i];
+                        let t = if n.is_some_and(|n| n == 0.0) {
+                            RichText::new("·").color(theme::MUTED)
+                        } else if i == 0 {
+                            RichText::new(text).strong().color(theme::BRIGHT)
+                        } else {
+                            RichText::new(text).monospace()
+                        };
+                        put(ui, c, t);
+                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
+                if cfg.columns.iter().any(|c| c.sum) {
+                    for (i, c) in cfg.columns.iter().enumerate() {
+                        let t = if c.sum {
+                            RichText::new(number(rows.iter().filter_map(|r| r[i].1).sum())).monospace().strong().color(acc.light)
+                        } else if i == 0 {
+                            RichText::new("Total").small().strong().color(theme::MUTED)
+                        } else {
+                            RichText::new("")
+                        };
+                        put(ui, c, t);
+                    }
+                    ui.end_row();
+                }
+            });
         });
     });
+    match sort {
+        Some(v) => { st.sort.insert(key, v); }
+        None => { st.sort.remove(&key); }
+    }
     ui.add_space(8.0);
 }

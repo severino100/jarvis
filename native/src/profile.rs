@@ -208,6 +208,8 @@ pub struct KpiCfg {
     pub filters: String,
     /// A second row of chips: the path of each card's second tag (e.g. free / being tested). Also switches the search box on.
     pub filter2: String,
+    /// Optional semantic tone path on each card (`"danger"`, `"warn"`, `"ok"`, `"info"`).
+    pub tone: String,
 }
 
 /// One thing a pack tab can do: ask the AI (`prompt`) or open a link or file (`open`). `{input}` is what the person types in
