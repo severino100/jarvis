@@ -56,6 +56,8 @@ pub fn type_pill(ui: &mut Ui, kind: &str, acc: Accent) {
         "Improvement" => ("Improvement", Color32::from_rgb(0x4f, 0xf0, 0xe0)),
         "Product Backlog Item" => ("PBI", acc.main),
         "Change Request" => ("CR", Color32::from_rgb(0xb4, 0x9c, 0xff)),
+        "Task" => ("Task", Color32::from_rgb(0x60, 0xa5, 0xfa)),
+        "Test QA" => ("Test QA", theme::GREEN),
         other => (other, theme::MUTED),
     };
     pill(ui, label, c, theme::alpha(c, 0.1), theme::alpha(c, 0.35));
@@ -65,8 +67,9 @@ pub fn column_color(column: &str, acc: Accent) -> Color32 {
     match column {
         "In Progress" => acc.main,
         "Planned" => Color32::from_rgb(0xb4, 0x9c, 0xff),
+        "Blocked" => theme::RED,
         "Code Review" => Color32::from_rgb(0x4f, 0xf0, 0xe0),
-        "To Test" | "Testing" => theme::GREEN,
+        "To Test" | "Testing" | "Done" => theme::GREEN,
         _ => theme::MUTED,
     }
 }
@@ -87,6 +90,14 @@ pub fn side_pill(ui: &mut Ui, side: &str, acc: Accent) {
 
 pub fn warn_pill(ui: &mut Ui, text: &str) {
     pill(ui, text, theme::AMBER, theme::alpha(theme::AMBER, 0.1), theme::alpha(theme::AMBER, 0.42));
+}
+
+pub fn danger_pill(ui: &mut Ui, text: &str) {
+    pill(ui, text, theme::RED, theme::alpha(theme::RED, 0.12), theme::alpha(theme::RED, 0.45));
+}
+
+pub fn ok_pill(ui: &mut Ui, text: &str) {
+    pill(ui, text, theme::GREEN, theme::alpha(theme::GREEN, 0.1), theme::alpha(theme::GREEN, 0.4));
 }
 
 /// "#8125" in the accent colour; clicking opens the item in Azure DevOps.
@@ -111,9 +122,20 @@ pub fn diamond(ui: &mut Ui, filled: bool, color: Color32, d: f32) {
 
 /// A card: raised surface, neutral hairline, soft corners; `warn` tints the edge amber. It lifts a little on hover.
 pub fn hud_panel(ui: &mut Ui, acc: Accent, warn: bool, add: impl FnOnce(&mut Ui)) -> Response {
+    hud_panel_tone(ui, acc, if warn { "warn" } else { "" }, add)
+}
+
+/// A card with a semantic tone: `"danger"` (red), `"warn"` (amber), `"ok"` (green), or neutral.
+pub fn hud_panel_tone(ui: &mut Ui, acc: Accent, tone: &str, add: impl FnOnce(&mut Ui)) -> Response {
+    let (border, hover_c) = match tone {
+        "danger" => (theme::alpha(theme::RED, 0.55), theme::RED),
+        "warn" => (theme::alpha(theme::AMBER, 0.45), theme::AMBER),
+        "ok" => (theme::alpha(theme::GREEN, 0.35), theme::GREEN),
+        _ => (theme::LINE, acc.main),
+    };
     let resp = Frame::new()
         .fill(theme::GLASS)
-        .stroke(Stroke::new(1.0, if warn { theme::alpha(theme::AMBER, 0.45) } else { theme::LINE }))
+        .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(theme::R))
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
@@ -125,8 +147,7 @@ pub fn hud_panel(ui: &mut Ui, acc: Accent, warn: bool, add: impl FnOnce(&mut Ui)
     let over = ui.rect_contains_pointer(resp.rect);
     let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("panel-hover"), over, 0.18, egui::emath::easing::cubic_out);
     if h > 0.01 {
-        let c = if warn { theme::AMBER } else { acc.main };
-        ui.painter().rect_stroke(resp.rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::alpha(c, 0.28 * h)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(resp.rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::alpha(hover_c, 0.28 * h)), egui::StrokeKind::Inside);
     }
     resp
 }

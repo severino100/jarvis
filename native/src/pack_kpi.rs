@@ -33,6 +33,8 @@ struct Kpi {
     filter: String,
     /// A second tag, for a second row of chips (e.g. free / being tested by someone).
     filter2: String,
+    /// Optional semantic tone ("danger", "warn", "ok", "info").
+    tone: String,
 }
 
 #[derive(Default)]
@@ -58,6 +60,10 @@ pub struct Kpis {
     /// The same for the second row of chips, and the search text, by "<pack>/<tab>".
     picked2: HashMap<String, Vec<String>>,
     search: HashMap<String, String>,
+    /// Compact list mode (true) vs cards (false), by "<pack>/<tab>".
+    compact: HashMap<String, bool>,
+    /// Sort mode: 0 = original, 1 = value desc, 2 = value asc, 3 = label asc.
+    sort: HashMap<String, u8>,
 }
 
 fn at<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
@@ -143,6 +149,7 @@ fn run(cfg: &crate::profile::KpiCfg, dir: Option<std::path::PathBuf>) -> Result<
             action_arg: opt(k, &cfg.action_arg),
             filter: opt(k, &cfg.filter),
             filter2: opt(k, &cfg.filter2),
+            tone: opt(k, &cfg.tone),
         })
         .collect();
     let filters = if cfg.filters.is_empty() {
@@ -268,28 +275,55 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Kpis, acc: Accent) -> Option<(St
         st.picked2.insert(key.clone(), picked2.clone());
     }
     let mut query = st.search.get(&key).cloned().unwrap_or_default();
+    let mut is_compact = *st.compact.get(&key).unwrap_or(&false);
+    let mut sort_mode = *st.sort.get(&key).unwrap_or(&0);
     if filter_on || filter2_on {
-        ui.horizontal(|ui| {
+        let search_id = egui::Id::new(("pack-kpi-search", &key));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            ui.memory_mut(|m| m.request_focus(search_id));
+        }
+        let search_w = (ui.available_width() - 360.0).clamp(150.0, 380.0);
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Pesquisar").small().color(theme::MUTED));
-            ui.add(egui::TextEdit::singleline(&mut query).hint_text("número, título, dev, quem testa…").desired_width(380.0));
+            ui.add(egui::TextEdit::singleline(&mut query).id(search_id).hint_text("Ctrl+K · número, título, dev…").desired_width(search_w));
             if !query.is_empty() && button(ui, "Limpar", false, acc).clicked() {
                 query.clear();
             }
+            let sort_label = match sort_mode {
+                1 => "Ordem: Valor ↓",
+                2 => "Ordem: Valor ↑",
+                3 => "Ordem: A→Z",
+                _ => "Ordem: Padrão",
+            };
+            if button(ui, sort_label, sort_mode != 0, acc).on_hover_text("Alternar ordenação").clicked() {
+                sort_mode = (sort_mode + 1) % 4;
+            }
+            if button(ui, if is_compact { "Lista" } else { "Cartões" }, is_compact, acc).on_hover_text("Alternar entre Cartões e Lista compacta").clicked() {
+                is_compact = !is_compact;
+            }
         });
         ui.add_space(8.0);
-        st.search.insert(key, query.clone());
+        st.search.insert(key.clone(), query.clone());
+        st.compact.insert(key.clone(), is_compact);
+        st.sort.insert(key, sort_mode);
     }
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-    let shown: Vec<&Kpi> = s
+    let mut shown: Vec<&Kpi> = s
         .items
         .iter()
         .filter(|k| picked.is_empty() || picked.contains(&k.filter))
         .filter(|k| picked2.is_empty() || picked2.contains(&k.filter2))
         .filter(|k| {
-            let hay = format!("{} {} {} {}", k.label, k.detail, k.group, k.filter).to_lowercase();
+            let hay = format!("{} {} {} {} {}", k.label, k.detail, k.group, k.filter, k.filter2).to_lowercase();
             words.iter().all(|w| hay.contains(w))
         })
         .collect();
+    match sort_mode {
+        1 => shown.sort_by(|a, b| b.value.unwrap_or(f64::NEG_INFINITY).total_cmp(&a.value.unwrap_or(f64::NEG_INFINITY))),
+        2 => shown.sort_by(|a, b| a.value.unwrap_or(f64::INFINITY).total_cmp(&b.value.unwrap_or(f64::INFINITY))),
+        3 => shown.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase())),
+        _ => {}
+    }
     let filter_on = filter_on || filter2_on;
     if filter_on && shown.is_empty() {
         ui_kit::quiet(ui, "Nada com esta seleção.", acc);
@@ -306,16 +340,25 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Kpis, acc: Accent) -> Option<(St
             let label = if filter_on { format!("{g} ({})", cards.len()) } else { g.to_owned() };
             ui_kit::section_label(ui, &label, acc.main, acc);
         }
-        let per_row = ((ui.available_width() / 300.0).floor() as usize).clamp(1, 8);
-        for row in cards.chunks(per_row) {
-            ui.columns(per_row, |cols| {
-                for (col, k) in cols.iter_mut().zip(row) {
-                    if card(col, k, acc) {
-                        asked = Some((format!("{}: {} {}", tab.title, k.action, k.action_arg), prompt.replace("{arg}", &k.action_arg).replace("{label}", &k.label)));
-                    }
+        if is_compact {
+            for k in &cards {
+                if compact_row(ui, k, acc) {
+                    asked = Some((format!("{}: {} {}", tab.title, k.action, k.action_arg), prompt.replace("{arg}", &k.action_arg).replace("{label}", &k.label)));
                 }
-            });
-            ui.add_space(8.0);
+            }
+            ui.add_space(6.0);
+        } else {
+            let per_row = ((ui.available_width() / 310.0).floor() as usize).clamp(1, 4);
+            for row in cards.chunks(per_row) {
+                ui.columns(per_row, |cols| {
+                    for (col, k) in cols.iter_mut().zip(row) {
+                        if card(col, k, acc) {
+                            asked = Some((format!("{}: {} {}", tab.title, k.action, k.action_arg), prompt.replace("{arg}", &k.action_arg).replace("{label}", &k.label)));
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
         }
     }
     drop(s);
@@ -325,6 +368,51 @@ pub fn view(ui: &mut Ui, tab: &TabCfg, st: &mut Kpis, acc: Accent) -> Option<(St
     }
     ui.add_space(6.0);
     asked
+}
+
+/// One compact single-line row (list mode); true when its action button was clicked.
+fn compact_row(ui: &mut Ui, k: &Kpi, acc: Accent) -> bool {
+    let mut clicked = false;
+    let card_tone = if !k.error.is_empty() { "warn" } else { k.tone.as_str() };
+    let val_color = match card_tone {
+        "danger" => theme::RED,
+        "warn" => theme::AMBER,
+        "ok" => theme::GREEN,
+        _ => acc.light,
+    };
+    let border = match card_tone {
+        "danger" => theme::alpha(theme::RED, 0.45),
+        "warn" => theme::alpha(theme::AMBER, 0.4),
+        "ok" => theme::alpha(theme::GREEN, 0.35),
+        _ => theme::LINE,
+    };
+    egui::Frame::new()
+        .fill(theme::GLASS)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(egui::CornerRadius::same(theme::R_SM))
+        .inner_margin(egui::Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&k.label).monospace().strong().color(theme::BRIGHT));
+                if let Some(v) = k.value {
+                    let s = format!("{}{}", number(v), if k.unit.is_empty() { String::new() } else { format!(" {}", k.unit) });
+                    ui.label(RichText::new(s).monospace().strong().color(val_color));
+                }
+                if !k.detail.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&k.detail).small().color(theme::MUTED)).truncate());
+                }
+                if !k.action.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if button(ui, &k.action, true, acc).clicked() {
+                            clicked = true;
+                        }
+                    });
+                }
+            });
+        });
+    ui.add_space(4.0);
+    clicked
 }
 
 /// One card; true when its button was clicked.
@@ -338,8 +426,15 @@ fn card(ui: &mut Ui, k: &Kpi, acc: Accent) -> bool {
         (Some(d), "down") => if d < 0.0 { theme::GREEN } else { theme::AMBER },
         _ => theme::MUTED,
     };
-    ui_kit::hud_panel(ui, acc, !k.error.is_empty(), |ui| {
-        ui.set_min_height(if k.action.is_empty() { 112.0 } else { 168.0 });
+    let card_tone = if !k.error.is_empty() { "warn" } else { k.tone.as_str() };
+    let val_color = match card_tone {
+        "danger" => theme::RED,
+        "warn" => theme::AMBER,
+        "ok" => theme::GREEN,
+        _ => acc.light,
+    };
+    ui_kit::hud_panel_tone(ui, acc, card_tone, |ui| {
+        ui.set_min_height(if k.action.is_empty() { 112.0 } else { 156.0 });
         ui.set_width(ui.available_width());
         ui.label(RichText::new(k.label.to_string()).font(ui_kit::display(11.5)).color(theme::MUTED));
         if !k.error.is_empty() {
@@ -351,7 +446,7 @@ fn card(ui: &mut Ui, k: &Kpi, acc: Accent) -> bool {
                 Some(v) => format!("{}{}", number(v), if k.unit.is_empty() { String::new() } else { format!(" {}", k.unit) }),
                 None => "—".to_owned(),
             };
-            ui.label(RichText::new(big).monospace().size(theme::size::STAT).strong().color(acc.light));
+            ui.label(RichText::new(big).monospace().size(theme::size::STAT).strong().color(val_color));
             if let Some(d) = delta {
                 ui.label(RichText::new(format!("{}{}", if d > 0.0 { "+" } else { "" }, number(d))).monospace().size(12.0).color(tone));
             }

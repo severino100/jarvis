@@ -530,6 +530,9 @@ impl eframe::App for JarvisApp {
         if let Some(key) = prs::take_review(&ctx) {
             self.review_pr(&key);
         }
+        if let Some(key) = prs::take_conflicts(&ctx) {
+            self.resolve_conflicts_pr(&key);
+        }
         self.chat_windows(&ctx, acc);
         self.voice_panel(&ctx, acc, t);
         self.music_window(&ctx, acc);
@@ -1034,6 +1037,23 @@ impl JarvisApp {
         self.open_window(&id);
     }
 
+    /// "Resolver conflitos" on an active PR: opens a Jarvis conversation to resolve merge conflicts safely.
+    fn resolve_conflicts_pr(&mut self, key: &str) {
+        let Some(pr) = self.prs.with(|p| p.data.as_ref().and_then(|d| d.active.iter().find(|x| x.key == key).cloned())) else { return };
+        let id = match self.chats.for_pr(&pr.key) {
+            Some(id) if self.chats.is_busy(&id) => {
+                self.open_window(&id);
+                return;
+            }
+            Some(id) => id,
+            None => self.chats.create(Some(format!("Conflitos PR !{} {}", pr.id, pr.title)), None, Some(pr.key.clone())),
+        };
+        self.chats.send(&id, &prs::conflicts_prompt(&pr), false, chat::engine());
+        self.open_window(&id);
+    }
+
+    /// The music player in a small window always on top (Definições keep it open across restarts). Closing it, or
+    /// "Voltar ao Hoje", puts the Música block back on Hoje.
     fn music_window(&mut self, ctx: &egui::Context, acc: theme::Accent) {
         if !settings::load().music_window {
             return;

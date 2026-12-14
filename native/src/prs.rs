@@ -61,6 +61,12 @@ pub struct Pr {
     pub threads: Vec<Thread>,
     /// Open threads with at least one comment by someone else.
     pub open_threads: Vec<Thread>,
+    /// Open threads where the last comment is NOT by me (waiting for my reply as author).
+    pub needs_my_reply: Vec<Thread>,
+    /// Open threads where I commented earlier and someone else replied last (new reply to my comment!).
+    pub replied_to_me: Vec<Thread>,
+    /// Whether Azure Repos reports merge conflicts (`mergeStatus == "conflicts"`).
+    pub has_conflicts: bool,
 }
 
 #[derive(Clone, Default)]
@@ -164,7 +170,14 @@ fn details(pr: &Value, mine: &str) -> Pr {
         (t.join().unwrap_or_default(), i.join().unwrap_or_default())
     });
     let threads: Vec<Thread> = threads.iter().filter_map(thread_of).collect();
-    let open_threads = threads.iter().filter(|t| t.open && t.comments.iter().any(|c| c.by_id != mine)).cloned().collect();
+    let open_threads: Vec<Thread> = threads.iter().filter(|t| t.open && t.comments.iter().any(|c| c.by_id != mine)).cloned().collect();
+    let needs_my_reply: Vec<Thread> = open_threads.iter().filter(|t| t.comments.last().is_some_and(|c| c.by_id != mine)).cloned().collect();
+    let replied_to_me: Vec<Thread> = threads
+        .iter()
+        .filter(|t| t.open && t.comments.iter().any(|c| c.by_id == mine) && t.comments.last().is_some_and(|c| c.by_id != mine))
+        .cloned()
+        .collect();
+    let has_conflicts = pr["mergeStatus"].as_str() == Some("conflicts");
     let repo = s(&pr["repository"]["name"]);
     Pr {
         key: format!("{repo_id}:{id}"),
@@ -191,6 +204,9 @@ fn details(pr: &Value, mine: &str) -> Pr {
         item_ids: items.iter().filter_map(|w| w["id"].as_str().and_then(|x| x.parse().ok()).or_else(|| w["id"].as_i64())).collect(),
         threads,
         open_threads,
+        needs_my_reply,
+        replied_to_me,
+        has_conflicts,
     }
 }
 
@@ -535,6 +551,28 @@ pub fn take_review(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique("jarvis-prreview")))
 }
 
+/// Prompt for resolving merge conflicts on a PR safely (uses pack skill `pr-conflicts` when available).
+pub fn conflicts_prompt(pr: &Pr) -> String {
+    format!(
+        "O PR !{id} \"{title}\" (repositório {repo}, branch {source} → {target}) tem conflitos de merge.\n\n\
+        Usa a skill `pr-conflicts` (se existir no pacote: `check {id}` primeiro, e `prepare {id}` só depois do meu sim) ou faz `git fetch origin {source} {target}` respeitando as regras de isolamento do repositório (worktree no front, pasta limpa na API sem stash/reset). Mostra os ficheiros em conflito, resolve-os preservando a intenção de ambos os lados, confirma que não ficam marcadores `<<<<<<<` nem erros de build, e pede-me confirmação antes de `git commit` e `git push`.",
+        id = pr.id,
+        title = pr.title,
+        repo = pr.repo,
+        source = pr.source,
+        target = pr.target,
+    )
+}
+
+/// "Resolver conflitos" anywhere: the app picks it up after the frame (PR key).
+fn request_conflicts(ui: &Ui, key: &str) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("jarvis-prconflicts"), key.to_owned()));
+}
+
+pub fn take_conflicts(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique("jarvis-prconflicts")))
+}
+
 /// "Corrigir" anywhere: the app picks it up after the frame (PR key, optional thread).
 fn request_fix(ui: &Ui, key: &str, thread: Option<i64>) {
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("jarvis-prfix"), (key.to_owned(), thread)));
@@ -604,34 +642,49 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
         let to_review: Vec<&Pr> = d.to_review.iter().filter(|p| keep(&p.repo)).collect();
         let active: Vec<&Pr> = d.active.iter().filter(|p| keep(&p.repo)).collect();
         let recent: Vec<&Recent> = d.recent.iter().filter(|r| keep(&r.repo)).collect();
-        let waiting: usize = active.iter().map(|p| p.open_threads.len()).sum();
+        let waiting: usize = active.iter().map(|p| p.needs_my_reply.len()).sum();
+        let conflicts_n = active.iter().filter(|p| p.has_conflicts).count();
+        let replied_n: usize = to_review.iter().map(|p| p.replied_to_me.len()).sum();
         let approved = active.iter().filter(|p| p.reviewers.iter().any(|r| r.vote >= 5)).count();
         let tiles = [
-            ("Para rever", to_review.len().to_string(), format!("{} sem o teu voto", to_review.iter().filter(|p| p.my_vote == 0).count()), false),
-            ("Os meus abertos", active.len().to_string(), format!("{approved} com aprovação"), false),
-            ("Comentários por resolver", waiting.to_string(), if waiting > 0 { "nos teus PRs".to_owned() } else { "nada à espera".to_owned() }, waiting > 0),
-            ("Fechados", recent.len().to_string(), "recentemente".to_owned(), false),
+            ("Para rever", to_review.len().to_string(), if replied_n > 0 { format!("{replied_n} resposta{} nova{}", if replied_n > 1 { "s" } else { "" }, if replied_n > 1 { "s" } else { "" }) } else { format!("{} sem o teu voto", to_review.iter().filter(|p| p.my_vote == 0).count()) }, if replied_n > 0 { "warn" } else { "" }),
+            ("Os meus abertos", active.len().to_string(), if conflicts_n > 0 { format!("{conflicts_n} com conflitos") } else { format!("{approved} com aprovação") }, if conflicts_n > 0 { "danger" } else { "" }),
+            ("Por responder", waiting.to_string(), if waiting > 0 { "nos teus PRs".to_owned() } else { "tudo respondido".to_owned() }, if waiting > 0 { "warn" } else { "" }),
+            ("Fechados", recent.len().to_string(), "recentemente".to_owned(), ""),
         ];
-        ui.columns(tiles.len(), |cols| {
-            for (col, (label, value, sub, warn)) in cols.iter_mut().zip(tiles) {
-                ui_kit::hud_panel(col, acc, warn, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(label).font(display(11.0)).color(theme::MUTED));
-                    ui.label(RichText::new(value).monospace().size(theme::size::STAT).strong().color(if warn { theme::AMBER } else { acc.light }));
-                    ui.add(egui::Label::new(RichText::new(sub).small().color(theme::MUTED)).truncate());
-                });
-            }
-        });
-        ui.add_space(12.0);
+        let tile_cols = if ui.available_width() > 740.0 { 4 } else { 2 };
+        for row in tiles.chunks(tile_cols) {
+            ui.columns(row.len(), |cols| {
+                for (col, (label, value, sub, tone)) in cols.iter_mut().zip(row) {
+                    let val_c = match *tone {
+                        "danger" => theme::RED,
+                        "warn" => theme::AMBER,
+                        _ => acc.light,
+                    };
+                    ui_kit::hud_panel_tone(col, acc, tone, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(*label).font(display(11.0)).color(theme::MUTED));
+                        ui.label(RichText::new(value.as_str()).monospace().size(theme::size::STAT).strong().color(val_c));
+                        ui.add(egui::Label::new(RichText::new(sub.as_str()).small().color(theme::MUTED)).truncate());
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+        ui.add_space(6.0);
         if !to_review.is_empty() {
             ui_kit::section_label(ui, &format!("Para rever · {}", to_review.len()), acc.main, acc);
             for pr in &to_review {
-                ui_kit::hud_panel(ui, acc, false, |ui| {
+                let has_replies = !pr.replied_to_me.is_empty();
+                ui_kit::hud_panel_tone(ui, acc, if has_replies { "warn" } else { "" }, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(format!("!{}", pr.id)).monospace().color(acc.main));
                         ui_kit::side_pill(ui, &pr.repo, acc);
                         if pr.is_draft {
                             ui_kit::warn_pill(ui, "Rascunho");
+                        }
+                        if has_replies {
+                            ui_kit::warn_pill(ui, &format!("{} resposta{} nova{}", pr.replied_to_me.len(), if pr.replied_to_me.len() > 1 { "s" } else { "" }, if pr.replied_to_me.len() > 1 { "s" } else { "" }));
                         }
                         for i in &pr.item_ids {
                             ui_kit::id_link(ui, *i, &azdo::item_url(*i), acc);
@@ -643,17 +696,28 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                     });
                     ui.label(RichText::new(&pr.title).size(theme::size::CARD).strong().color(theme::BRIGHT));
                     ui.label(RichText::new(format!("{} · {} → {} · aberto {}", pr.author, pr.source, pr.target, ui_kit::when(&pr.created_at))).monospace().size(12.0).color(theme::MUTED));
-                    let open = pr.open_threads.len();
-                    if open > 0 {
-                        ui.label(RichText::new(format!("{open} comentário{} por resolver", if open > 1 { "s" } else { "" })).small().color(theme::AMBER));
+                    if has_replies {
+                        ui.add_space(4.0);
+                        for t in &pr.replied_to_me {
+                            if let Some(last) = t.comments.last() {
+                                let place = match (&t.file, t.line) {
+                                    (Some(f), Some(l)) => format!("{f}:{l}"),
+                                    (Some(f), None) => f.clone(),
+                                    _ => "Comentário geral".into(),
+                                };
+                                ui.separator();
+                                ui.label(RichText::new(format!("💬 {place} · {} respondeu {}", last.by, ui_kit::when(&last.at))).small().strong().color(theme::AMBER));
+                                ui.add(egui::Label::new(RichText::new(&last.text).small().color(theme::TEXT)).wrap());
+                            }
+                        }
+                    } else if !pr.open_threads.is_empty() {
+                        let open = pr.open_threads.len();
+                        ui.label(RichText::new(format!("{open} comentário{} por resolver", if open > 1 { "s" } else { "" })).small().color(theme::MUTED));
                     }
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if button(ui, "Rever com o Jarvis", true, acc).on_hover_text("Abre uma conversa: o Jarvis lê o diff com as regras da equipa e propõe os comentários e o voto. Só publica depois de aprovares.").clicked() {
                             request_review(ui, &pr.key);
-                        }
-                        if button(ui, "Abrir o PR", false, acc).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&pr.url));
                         }
                     });
                 });
@@ -665,10 +729,14 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
             ui_kit::quiet(ui, "Não tens PRs abertos.", acc);
         }
         for pr in &active {
-            ui_kit::hud_panel(ui, acc, !pr.open_threads.is_empty(), |ui| {
+            let tone = if pr.has_conflicts { "danger" } else if !pr.needs_my_reply.is_empty() { "warn" } else { "" };
+            ui_kit::hud_panel_tone(ui, acc, tone, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("!{}", pr.id)).monospace().color(acc.main));
                     ui_kit::side_pill(ui, &pr.repo, acc);
+                    if pr.has_conflicts {
+                        ui_kit::danger_pill(ui, "COM CONFLITOS");
+                    }
                     if pr.is_draft {
                         ui_kit::warn_pill(ui, "Rascunho");
                     }
@@ -680,7 +748,7 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                 ui.label(RichText::new(format!("{} → {} · aberto {}", pr.source, pr.target, ui_kit::when(&pr.created_at))).monospace().size(12.0).color(theme::MUTED));
                 // Votes stand out; reviewers who have not voted yet are one quiet line.
                 let voted: Vec<&Reviewer> = pr.reviewers.iter().filter(|r| r.vote != 0).collect();
-                let waiting: Vec<&str> = pr.reviewers.iter().filter(|r| r.vote == 0).map(|r| r.name.as_str()).collect();
+                let waiting_rev: Vec<&str> = pr.reviewers.iter().filter(|r| r.vote == 0).map(|r| r.name.as_str()).collect();
                 if !voted.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         for r in &voted {
@@ -689,23 +757,34 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                         }
                     });
                 }
-                if !waiting.is_empty() {
-                    ui.label(RichText::new(format!("Sem voto: {}", waiting.join(", "))).small().color(theme::MUTED));
+                if !waiting_rev.is_empty() {
+                    ui.label(RichText::new(format!("Sem voto: {}", waiting_rev.join(", "))).small().color(theme::MUTED));
                 }
                 if !pr.open_threads.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{} COMENTÁRIO{} POR RESOLVER", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })).font(display(12.5)).color(theme::AMBER));
+                    let header = if !pr.needs_my_reply.is_empty() {
+                        format!("{} COMENTÁRIO{} À ESPERA DA TUA RESPOSTA ({} ATIVO{})", pr.needs_my_reply.len(), if pr.needs_my_reply.len() > 1 { "S" } else { "" }, pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" })
+                    } else {
+                        format!("{} COMENTÁRIO{} ATIVO{} (JÁ RESPONDESTE)", pr.open_threads.len(), if pr.open_threads.len() > 1 { "S" } else { "" }, if pr.open_threads.len() > 1 { "S" } else { "" })
+                    };
+                    ui.label(RichText::new(header).font(display(12.5)).color(if !pr.needs_my_reply.is_empty() { theme::AMBER } else { theme::GREEN }));
                     for t in &pr.open_threads {
+                        let waiting_me = pr.needs_my_reply.iter().any(|x| x.id == t.id);
                         ui.separator();
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             let place = match (&t.file, t.line) {
                                 (Some(f), Some(l)) => format!("{f}:{l}"),
                                 (Some(f), None) => f.clone(),
                                 _ => "Comentário geral".into(),
                             };
                             ui.label(RichText::new(place).monospace().size(12.0).color(acc.light));
+                            if waiting_me {
+                                ui_kit::warn_pill(ui, "Por responder");
+                            } else {
+                                ui_kit::ok_pill(ui, "Respondido");
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button(ui, "Corrigir", true, acc).on_hover_text("Abre uma conversa com este comentário").clicked() {
+                                if button(ui, "Corrigir", waiting_me, acc).on_hover_text("Abre uma conversa no Jarvis com este comentário").clicked() {
                                     request_fix(ui, &pr.key, Some(t.id));
                                 }
                             });
@@ -717,19 +796,19 @@ pub fn view(ui: &mut Ui, prs: &Prs, acc: Accent) {
                     }
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if pr.has_conflicts && button(ui, "Resolver conflitos", true, acc).on_hover_text("Abre uma conversa no Jarvis para preparar o merge e resolver os conflitos em segurança").clicked() {
+                        request_conflicts(ui, &pr.key);
+                    }
                     if pr.is_draft
-                        && button(ui, "Rever com o Jarvis", pr.open_threads.len() <= 1, acc)
+                        && button(ui, "Rever com o Jarvis", !pr.has_conflicts && pr.open_threads.len() <= 1, acc)
                             .on_hover_text("Revê o teu rascunho antes de o publicares: o Jarvis lê o diff com as regras da equipa e propõe comentários (sem voto). Só publica depois de aprovares.")
                             .clicked()
                     {
                         request_review(ui, &pr.key);
                     }
-                    if pr.open_threads.len() > 1 && button(ui, "Corrigir tudo", true, acc).clicked() {
+                    if pr.open_threads.len() > 1 && button(ui, "Corrigir tudo", !pr.has_conflicts, acc).clicked() {
                         request_fix(ui, &pr.key, None);
-                    }
-                    if button(ui, "Abrir o PR", false, acc).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&pr.url));
                     }
                 });
             });

@@ -70,8 +70,26 @@ fn list(ui: &mut Ui, acc: Accent, rows: Vec<Box<dyn FnOnce(&mut Ui) + '_>>) {
     brackets(ui, resp.rect, acc.main);
 }
 
-/// One item line: pills on the left, title and a sub-line, the Azure DevOps button on the right.
+/// One item line: responsive layout (pills, title, sub-line, and action button).
 fn item_line(ui: &mut Ui, it: &Item, acc: Accent, sub: &str, sub_color: Color32) {
+    let narrow = ui.available_width() < 560.0;
+    if narrow {
+        ui.horizontal_wrapped(|ui| {
+            type_pill(ui, &it.kind, acc);
+            id_link(ui, it.id, &it.url, acc);
+            if it.tags.iter().any(|t| t.eq_ignore_ascii_case("IMPEDITIVO")) {
+                danger_pill(ui, "IMPEDITIVO");
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                start_button(ui, it.id, false, acc);
+            });
+        });
+        ui.add(egui::Label::new(RichText::new(&it.title).strong().color(theme::BRIGHT)).wrap());
+        if !sub.is_empty() {
+            ui.add(egui::Label::new(RichText::new(sub).small().color(sub_color)).truncate());
+        }
+        return;
+    }
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(190.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
             type_pill(ui, &it.kind, acc);
@@ -81,7 +99,12 @@ fn item_line(ui: &mut Ui, it: &Item, acc: Accent, sub: &str, sub_color: Color32)
             start_button(ui, it.id, false, acc);
             ui.add_space(8.0);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.add(egui::Label::new(RichText::new(&it.title).strong().color(theme::BRIGHT)).truncate());
+                ui.horizontal_wrapped(|ui| {
+                    if it.tags.iter().any(|t| t.eq_ignore_ascii_case("IMPEDITIVO")) {
+                        danger_pill(ui, "IMPEDITIVO");
+                    }
+                    ui.add(egui::Label::new(RichText::new(&it.title).strong().color(theme::BRIGHT)).truncate());
+                });
                 if !sub.is_empty() {
                     ui.add(egui::Label::new(RichText::new(sub).small().color(sub_color)).truncate());
                 }
@@ -250,15 +273,102 @@ pub enum Section {
     Hours,
 }
 
+/// Sort order on the Tarefas page.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum WorkSort {
+    #[default]
+    Board,
+    Priority,
+    Severity,
+    Effort,
+    Changed,
+    Id,
+    Title,
+}
+
+impl WorkSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Board => "Ordem: Board",
+            Self::Priority => "Ordem: Prioridade",
+            Self::Severity => "Ordem: Severidade",
+            Self::Effort => "Ordem: Effort",
+            Self::Changed => "Ordem: Alterado",
+            Self::Id => "Ordem: ID",
+            Self::Title => "Ordem: Título",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            Self::Board => Self::Priority,
+            Self::Priority => Self::Severity,
+            Self::Severity => Self::Effort,
+            Self::Effort => Self::Changed,
+            Self::Changed => Self::Id,
+            Self::Id => Self::Title,
+            Self::Title => Self::Board,
+        }
+    }
+}
+
+fn sev_rank(s: Option<&str>) -> u8 {
+    match s.and_then(|x| x.bytes().next()) {
+        Some(b'1') => 1,
+        Some(b'2') => 2,
+        Some(b'3') => 3,
+        Some(b'4') => 4,
+        _ => 9,
+    }
+}
+
+fn filter_sort_items<'a>(items: impl Iterator<Item = &'a Item>, st: &HoursUi) -> Vec<&'a Item> {
+    let words: Vec<String> = st.search.to_lowercase().split_whitespace().map(|w| w.trim_start_matches('#').to_owned()).filter(|w| !w.is_empty()).collect();
+    let mut out: Vec<&'a Item> = items
+        .filter(|it| st.types.is_empty() || st.types.iter().any(|t| t == &it.kind))
+        .filter(|it| {
+            if words.is_empty() {
+                return true;
+            }
+            let hay = format!(
+                "{} {} {} {} {} {} {}",
+                it.id,
+                it.kind,
+                it.title,
+                it.column,
+                it.owner.as_deref().unwrap_or(""),
+                it.severity.as_deref().unwrap_or(""),
+                it.tags.join(" ")
+            )
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    if st.sort != WorkSort::Board {
+        out.sort_by(|a, b| {
+            let ord = match st.sort {
+                WorkSort::Board => std::cmp::Ordering::Equal,
+                WorkSort::Priority => a.priority.unwrap_or(99).cmp(&b.priority.unwrap_or(99)).then_with(|| sev_rank(a.severity.as_deref()).cmp(&sev_rank(b.severity.as_deref()))).then_with(|| a.id.cmp(&b.id)),
+                WorkSort::Severity => sev_rank(a.severity.as_deref()).cmp(&sev_rank(b.severity.as_deref())).then_with(|| a.priority.unwrap_or(99).cmp(&b.priority.unwrap_or(99))).then_with(|| a.id.cmp(&b.id)),
+                WorkSort::Effort => a.effort.unwrap_or(-1.0).total_cmp(&b.effort.unwrap_or(-1.0)).then_with(|| a.id.cmp(&b.id)),
+                WorkSort::Changed => a.changed_at.cmp(&b.changed_at),
+                WorkSort::Id => a.id.cmp(&b.id),
+                WorkSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            };
+            if st.sort_desc { ord.reverse() } else { ord }
+        });
+    }
+    out
+}
+
 /// "Tarefas": everything on the board in one page, in sections: Refined assigned to me, what I am doing now, what is free
 /// to pick up (Planned in the sprint, or Refined outside it), Revisão e QA and Horas do sprint.
 pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &crate::board::Board) {
     // The column of what I am doing is the first of the board's `working` (the pack decides the names).
     let doing_col = crate::profile::board().and_then(|b| b.working.first().cloned()).unwrap_or_else(|| "In Progress".into());
-    let doing: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_some() && (i.column == doing_col || i.back.is_some())).collect();
-    let planned_mine: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_some() && i.column != doing_col && i.back.is_none()).collect();
-    let free_planned: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_none()).collect();
-    let free_n = free_planned.len() + d.refined.len();
+    let doing_all: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_some() && (i.column == doing_col || i.back.is_some())).collect();
+    let planned_mine_all: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_some() && i.column != doing_col && i.back.is_none()).collect();
+    let free_planned_all: Vec<&Item> = d.now.iter().filter(|i| i.owner.is_none()).collect();
+    let free_n_all = free_planned_all.len() + d.refined.len();
     let flagged = d.tasks.iter().filter(|t| !task_flags(t).is_empty()).count();
 
     ui.set_max_width(ui.available_width() - 14.0);
@@ -268,22 +378,91 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
     let back = d.now.iter().filter(|i| i.back.is_some()).count();
     let tiles = [
         (Section::Mine, "Refined meus", d.mine_refined.len().to_string(), String::new(), false),
-        (Section::Doing, "A fazer", (doing.len() + planned_mine.len()).to_string(), if back > 0 { format!("{back} devolvido{} pelo QA", if back > 1 { "s" } else { "" }) } else { format!("{} em curso", doing.len()) }, back > 0),
-        (Section::Free, "Livres", free_n.to_string(), format!("{} Planned · {} Refined", free_planned.len(), d.refined.len()), false),
+        (Section::Doing, "A fazer", (doing_all.len() + planned_mine_all.len()).to_string(), if back > 0 { format!("{back} devolvido{} pelo QA", if back > 1 { "s" } else { "" }) } else { format!("{} em curso", doing_all.len()) }, back > 0),
+        (Section::Free, "Livres", free_n_all.to_string(), format!("{} Planned · {} Refined", free_planned_all.len(), d.refined.len()), false),
         (Section::Review, "Revisão e QA", d.review.len().to_string(), String::new(), false),
         (Section::Hours, "Horas", if flagged > 0 { flagged.to_string() } else { "ok".into() }, format!("{} h de {} h", num(Some(done)), num(Some(est))), flagged > 0),
     ];
-    ui.columns(tiles.len(), |cols| {
-        for (col, (s, label, value, sub, warn)) in cols.iter_mut().zip(tiles) {
-            if stat_tile(col, acc, label, &value, &sub, warn, st.section == s).clicked() {
-                st.section = if st.section == s { Section::All } else { s };
+    let tile_cols = if ui.available_width() > 900.0 { 5 } else if ui.available_width() > 540.0 { 3 } else { 2 };
+    for row in tiles.chunks(tile_cols) {
+        ui.columns(row.len(), |cols| {
+            for (col, (s, label, value, sub, warn)) in cols.iter_mut().zip(row) {
+                if stat_tile(col, acc, label, value, sub, *warn, st.section == *s).clicked() {
+                    st.section = if st.section == *s { Section::All } else { *s };
+                }
             }
+        });
+        ui.add_space(6.0);
+    }
+
+    // Search + Type chips + Sort toolbar (Ctrl+K focuses search).
+    if st.section != Section::Hours {
+        let search_id = egui::Id::new("work-search");
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            ui.memory_mut(|m| m.request_focus(search_id));
         }
-    });
-    ui.add_space(14.0);
+        let search_w = (ui.available_width() - 340.0).clamp(150.0, 380.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Pesquisar").small().color(theme::MUTED));
+            ui.add(egui::TextEdit::singleline(&mut st.search).id(search_id).hint_text("Ctrl+K · #id, título, tag, dev…").desired_width(search_w));
+            if !st.search.is_empty() && button(ui, "Limpar", false, acc).clicked() {
+                st.search.clear();
+            }
+            if button(ui, st.sort.label(), st.sort != WorkSort::Board, acc).on_hover_text("Alternar critério de ordenação").clicked() {
+                st.sort = st.sort.next();
+                st.sort_desc = matches!(st.sort, WorkSort::Effort | WorkSort::Changed | WorkSort::Id);
+            }
+            if st.sort != WorkSort::Board && button(ui, if st.sort_desc { "↓" } else { "↑" }, false, acc).on_hover_text("Inverter ordem").clicked() {
+                st.sort_desc = !st.sort_desc;
+            }
+        });
+        ui.add_space(4.0);
+        let mut all_kinds: Vec<String> = d
+            .mine_refined
+            .iter()
+            .chain(d.now.iter())
+            .chain(d.refined.iter())
+            .chain(d.review.iter())
+            .map(|i| i.kind.clone())
+            .collect();
+        all_kinds.sort();
+        all_kinds.dedup();
+        if all_kinds.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, "Todos os tipos", st.types.is_empty(), acc).clicked() {
+                    st.types.clear();
+                }
+                for k in &all_kinds {
+                    let on = st.types.contains(k);
+                    let short = match k.as_str() {
+                        "Product Backlog Item" => "PBI",
+                        "Change Request" => "CR",
+                        other => other,
+                    };
+                    if button(ui, short, on, acc).clicked() {
+                        match st.types.iter().position(|x| x == k) {
+                            Some(i) => { st.types.remove(i); }
+                            None => st.types.push(k.clone()),
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    let mine_refined = filter_sort_items(d.mine_refined.iter(), st);
+    let doing = filter_sort_items(doing_all.iter().copied(), st);
+    let planned_mine = filter_sort_items(planned_mine_all.iter().copied(), st);
+    let free_planned = filter_sort_items(free_planned_all.iter().copied(), st);
+    let refined_free = filter_sort_items(d.refined.iter(), st);
+    let review_filtered = filter_sort_items(d.review.iter(), st);
+    let free_n = free_planned.len() + refined_free.len();
+
+    ui.add_space(8.0);
     if st.section == Section::All {
         let cols_n = if ui.available_width() > 1150.0 { 4 } else if ui.available_width() > 700.0 { 2 } else { 1 };
-        let mine: Vec<(&Item, String, bool)> = d.mine_refined.iter().map(|it| (it, refined_sub(it), false)).collect();
+        let mine: Vec<(&Item, String, bool)> = mine_refined.iter().map(|it| (*it, refined_sub(it), false)).collect();
         let now_cards: Vec<(&Item, String, bool)> = doing
             .iter()
             .chain(planned_mine.iter())
@@ -295,12 +474,11 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
         let free: Vec<(&Item, String, bool)> = free_planned
             .iter()
             .map(|it| (*it, format!("{} · sem dono", it.column), false))
-            .chain(d.refined.iter().map(|it| (it, format!("{}{} · {}", it.column, if it.in_sprint { String::new() } else { " · fora do sprint".to_owned() }, refined_sub(it)), false)))
+            .chain(refined_free.iter().map(|it| (*it, format!("{}{} · {}", it.column, if it.in_sprint { String::new() } else { " · fora do sprint".to_owned() }, refined_sub(it)), false)))
             .collect();
-        let rev: Vec<(&Item, String, bool)> = d
-            .review
+        let rev: Vec<(&Item, String, bool)> = review_filtered
             .iter()
-            .map(|it| (it, format!("{} · {}", it.column, it.last_comment.as_ref().map(|c| format!("{}: {}", c.by, if c.text.is_empty() { "(imagem)" } else { &c.text })).unwrap_or_else(|| format!("alterado {}", when(&it.changed_at)))), false))
+            .map(|it| (*it, format!("{} · {}", it.column, it.last_comment.as_ref().map(|c| format!("{}: {}", c.by, if c.text.is_empty() { "(imagem)" } else { &c.text })).unwrap_or_else(|| format!("alterado {}", when(&it.changed_at)))), false))
             .collect();
         let groups: [(&str, &Vec<(&Item, String, bool)>); 4] = [("Refined meus", &mine), ("A fazer agora", &now_cards), ("Livres para pegar", &free), ("Revisão e QA", &rev)];
         for row in groups.chunks(cols_n) {
@@ -316,18 +494,18 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
     let show = |s: Section| st.section == s;
 
     if show(Section::Mine) {
-        section_label(ui, &format!("Atribuídas a mim em Refined · {}", d.mine_refined.len()), acc.main, acc);
-        if d.mine_refined.is_empty() {
-            quiet(ui, "Nenhum item refinado está atribuído a ti.", acc);
+        section_label(ui, &format!("Atribuídas a mim em Refined · {}", mine_refined.len()), acc.main, acc);
+        if mine_refined.is_empty() {
+            quiet(ui, "Nenhum item refinado com estes filtros.", acc);
         } else {
-            list(ui, acc, d.mine_refined.iter().map(|it| -> Box<dyn FnOnce(&mut Ui)> { let sub = refined_sub(it); Box::new(move |ui| item_line(ui, it, acc, &sub, theme::MUTED)) }).collect());
+            list(ui, acc, mine_refined.iter().map(|it| -> Box<dyn FnOnce(&mut Ui)> { let sub = refined_sub(it); Box::new(move |ui| item_line(ui, it, acc, &sub, theme::MUTED)) }).collect());
         }
         ui.add_space(14.0);
     }
     if show(Section::Doing) {
         section_label(ui, &format!("A fazer agora · {}", doing.len()), acc.main, acc);
         if doing.is_empty() {
-            quiet(ui, "Nada em In Progress. Pega num item das listas de baixo.", acc);
+            quiet(ui, "Nada em In Progress com estes filtros.", acc);
         } else {
             now_panels(ui, d, &doing, acc);
         }
@@ -344,12 +522,12 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
             ui.add_space(8.0);
         }
         if free_n == 0 {
-            quiet(ui, "Nada livre: nem Planned sem dono neste sprint, nem Refined sem dono.", acc);
+            quiet(ui, "Nada livre com estes filtros.", acc);
         } else {
             let rows: Vec<Box<dyn FnOnce(&mut Ui) + '_>> = free_planned
                 .iter()
                 .map(|it| -> Box<dyn FnOnce(&mut Ui)> { Box::new(move |ui| item_line(ui, it, acc, &format!("{} · {} · sem dono", it.column, d.sprint.name), theme::MUTED)) })
-                .chain(d.refined.iter().map(|it| -> Box<dyn FnOnce(&mut Ui)> {
+                .chain(refined_free.iter().map(|it| -> Box<dyn FnOnce(&mut Ui)> {
                     let sub = format!("{}{} · {}", it.column, if it.in_sprint { String::new() } else { format!(" · fora do {}", d.sprint.name) }, refined_sub(it));
                     Box::new(move |ui| item_line(ui, it, acc, &sub, theme::MUTED))
                 }))
@@ -359,8 +537,33 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
         ui.add_space(14.0);
     }
     if show(Section::Review) {
-        section_label(ui, &format!("Revisão e QA · {}", d.review.len()), acc.main, acc);
-        review(ui, d, acc);
+        section_label(ui, &format!("Revisão e QA · {}", review_filtered.len()), acc.main, acc);
+        if review_filtered.is_empty() {
+            quiet(ui, "Nada à espera de revisão ou QA com estes filtros.", acc);
+        } else {
+            for group in ["Code Review", "Testing", "To Test"] {
+                let items: Vec<&Item> = review_filtered.iter().copied().filter(|i| i.column == group).collect();
+                if items.is_empty() {
+                    continue;
+                }
+                section_label(ui, &format!("{group} · {}", items.len()), column_color(group, acc), acc);
+                list(
+                    ui,
+                    acc,
+                    items
+                        .iter()
+                        .map(|it| -> Box<dyn FnOnce(&mut Ui)> {
+                            let sub = match &it.last_comment {
+                                Some(c) => format!("{} ({}): {}", c.by, when(&c.at), if c.text.is_empty() { "(imagem)" } else { &c.text }),
+                                None => format!("Alterado {}", when(&it.changed_at)),
+                            };
+                            Box::new(move |ui| item_line(ui, it, acc, &sub, theme::MUTED))
+                        })
+                        .collect(),
+                );
+                ui.add_space(8.0);
+            }
+        }
         ui.add_space(14.0);
     }
     if show(Section::Hours) {
@@ -374,6 +577,10 @@ pub fn work(ui: &mut Ui, d: &Dashboard, acc: Accent, st: &mut HoursUi, board: &c
 pub struct HoursUi {
     /// The section chip chosen on the Tarefas page.
     pub section: Section,
+    pub search: String,
+    pub types: Vec<String>,
+    pub sort: WorkSort,
+    pub sort_desc: bool,
     inputs: std::collections::HashMap<i64, (String, String, bool)>,
     status: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<i64, (bool, String)>>>,
 }
@@ -462,23 +669,28 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
     let done: f64 = tasks.iter().filter_map(|t| t.work_done).sum();
     let open = tasks.iter().filter(|t| t.state != "Done").count();
     let flagged: Vec<&Task> = tasks.iter().filter(|t| !task_flags(t).is_empty()).collect();
-    ui.columns(4, |cols| {
-        for (col, (label, value, small, warn)) in cols.iter_mut().zip([
-            ("Estimado", num(Some(est)), " h".to_owned(), false),
-            ("Work Done", num(Some(done)), " h".to_owned(), false),
-            ("Tarefas abertas", open.to_string(), format!(" de {}", tasks.len()), false),
-            ("Por corrigir", flagged.len().to_string(), String::new(), !flagged.is_empty()),
-        ]) {
-            let c = if warn { theme::AMBER } else { acc.light };
-            hud_panel(col, acc, warn, |ui| {
-                ui.label(RichText::new(label).font(display(11.5)).color(theme::MUTED));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(counted(ui, label, &value)).monospace().size(theme::size::STAT).strong().color(c));
-                    ui.label(RichText::new(small).monospace().color(theme::MUTED));
+    let h_cols = if ui.available_width() > 740.0 { 4 } else { 2 };
+    let h_tiles = [
+        ("Estimado", num(Some(est)), " h".to_owned(), false),
+        ("Work Done", num(Some(done)), " h".to_owned(), false),
+        ("Tarefas abertas", open.to_string(), format!(" de {}", tasks.len()), false),
+        ("Por corrigir", flagged.len().to_string(), String::new(), !flagged.is_empty()),
+    ];
+    for row in h_tiles.chunks(h_cols) {
+        ui.columns(row.len(), |cols| {
+            for (col, (label, value, small, warn)) in cols.iter_mut().zip(row) {
+                let c = if *warn { theme::AMBER } else { acc.light };
+                hud_panel(col, acc, *warn, |ui| {
+                    ui.label(RichText::new(*label).font(display(11.5)).color(theme::MUTED));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(counted(ui, label, value)).monospace().size(theme::size::STAT).strong().color(c));
+                        ui.label(RichText::new(small.as_str()).monospace().color(theme::MUTED));
+                    });
                 });
-            });
-        }
-    });
+            }
+        });
+        ui.add_space(6.0);
+    }
     ui.add_space(10.0);
     if !flagged.is_empty() {
         section_label(ui, &format!("{} {} campos em falta", flagged.len(), if flagged.len() > 1 { "tarefas têm" } else { "tarefa tem" }), theme::AMBER, acc);
@@ -498,6 +710,7 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
         ui.set_width(ui.available_width());
         // Grid cells give truncating labels no width of their own: size the title column explicitly.
         let title_w = (ui.available_width() - 520.0).max(220.0);
+        egui::ScrollArea::horizontal().id_salt("hours-grid-scroll").show(ui, |ui| {
         egui::Grid::new("hours").num_columns(5).spacing([18.0, 9.0]).striped(false).show(ui, |ui| {
             for h in ["LADO", "TAREFA", "ESTADO", "ESTIMATIVA", "WORK DONE"] {
                 ui.label(RichText::new(h).font(display(11.5)).color(theme::MUTED));
@@ -545,6 +758,7 @@ fn hours(ui: &mut Ui, d: &Dashboard, acc: Accent, fix: &mut HoursUi, board: &cra
                     ui.end_row();
                 }
             }
+        });
         });
     });
     brackets(ui, resp.response.rect, acc.main);
