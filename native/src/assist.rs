@@ -531,3 +531,69 @@ mod tests {
         assert_eq!(wmo(96), "trovoada");
     }
 }
+
+/* ---------- forecast for the home ---------- */
+
+/// Today's weather for the card on the home.
+#[derive(Clone)]
+pub struct Forecast {
+    pub place: String,
+    pub now: Option<i64>,
+    pub max: Option<i64>,
+    pub min: Option<i64>,
+    pub rain: Option<i64>,
+    pub desc: &'static str,
+}
+
+fn forecast(city: &str) -> Result<Forecast, String> {
+    let g = get_json("https://geocoding-api.open-meteo.com/v1/search", &[("name", city), ("count", "1"), ("language", "pt"), ("format", "json")])?;
+    let place = g["results"].get(0).ok_or_else(|| format!("não conheço o sítio \"{city}\""))?;
+    let (lat, lon) = (place["latitude"].as_f64().unwrap_or(0.0).to_string(), place["longitude"].as_f64().unwrap_or(0.0).to_string());
+    let name = place["name"].as_str().unwrap_or(city).to_owned();
+    let w = get_json(
+        "https://api.open-meteo.com/v1/forecast",
+        &[
+            ("latitude", &lat),
+            ("longitude", &lon),
+            ("current", "temperature_2m,weather_code"),
+            ("daily", "temperature_2m_max,temperature_2m_min,precipitation_probability_max"),
+            ("timezone", "auto"),
+            ("forecast_days", "1"),
+        ],
+    )?;
+    let d = &w["daily"];
+    let r = |v: &Value| v.as_f64().map(|x| x.round() as i64);
+    Ok(Forecast {
+        place: name,
+        now: r(&w["current"]["temperature_2m"]),
+        max: r(&d["temperature_2m_max"][0]),
+        min: r(&d["temperature_2m_min"][0]),
+        rain: r(&d["precipitation_probability_max"][0]),
+        desc: wmo(w["current"]["weather_code"].as_i64().unwrap_or(-1)),
+    })
+}
+
+/// The last forecast read, and a background refresh when it is old (every 30 min; every 2 min while there is none).
+/// Never blocks the UI.
+pub fn cached_forecast() -> Option<Forecast> {
+    use std::{sync::Mutex, time::Instant};
+    static CACHE: Mutex<Option<Forecast>> = Mutex::new(None);
+    static AT: Mutex<Option<Instant>> = Mutex::new(None);
+    let have = CACHE.lock().ok().is_some_and(|c| c.is_some());
+    if let Ok(mut at) = AT.lock() {
+        let every = if have { 1800 } else { 120 };
+        if at.is_none_or(|t| t.elapsed().as_secs() > every) {
+            *at = Some(Instant::now());
+            std::thread::spawn(|| {
+                let c = crate::settings::load().city;
+                let city = if c.trim().is_empty() { "Lisboa".to_owned() } else { c.trim().to_owned() };
+                if let Ok(f) = forecast(&city) {
+                    if let Ok(mut cache) = CACHE.lock() {
+                        *cache = Some(f);
+                    }
+                }
+            });
+        }
+    }
+    CACHE.lock().ok().and_then(|c| c.clone())
+}

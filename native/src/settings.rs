@@ -68,7 +68,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            accent: "cyan".into(),
+            accent: "yellow".into(),
             poll_minutes: 5,
             notify: true,
             inform_chat: true,

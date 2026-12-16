@@ -487,51 +487,53 @@ impl Voice {
             return;
         }
         self.status("speaking", "A falar…");
-        let Some((exe, model)) = piper() else {
-            self.status("idle", "Não consigo falar: a Piper não está instalada (corre o instalador do Jarvis, com a voz).");
-            return;
-        };
-        let out = std::env::temp_dir().join(format!("jarvis-say-{}.wav", std::process::id()));
-        let child = Command::new(exe)
-            .args(["-m"])
-            .arg(model)
-            .arg("-f")
-            .arg(&out)
-            .args(["--length_scale", "0.95"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(NO_WINDOW)
-            .spawn();
-        let Ok(mut child) = child else { return };
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            let _ = stdin.write_all(for_speech(text).as_bytes());
+        if let Err(e) = speak_text(text, &self.stop) {
+            self.status("idle", &e);
         }
-        match child.wait() {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                self.status("idle", &explain_exit("Piper", s));
-                return;
-            }
-            Err(_) => return,
-        }
-        let Ok(file) = fs::File::open(&out) else { return };
-        let Ok(sink) = rodio::DeviceSinkBuilder::open_default_sink() else {
-            self.status("idle", "Não encontrei colunas nem auscultadores: vê o som do Windows.");
-            return;
-        };
-        if let Ok(player) = rodio::play(sink.mixer(), std::io::BufReader::new(file)) {
-            while !player.empty() {
-                if self.stopped() {
-                    player.stop();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-        }
-        let _ = fs::remove_file(&out);
     }
+}
+
+/// Says a text aloud with Piper and waits until it ends (or `stop` is set). Err with what to tell the person.
+pub fn speak_text(text: &str, stop: &AtomicBool) -> Result<(), String> {
+    let Some((exe, model)) = piper() else {
+        return Err("Não consigo falar: a Piper não está instalada (corre o instalador do Jarvis, com a voz).".into());
+    };
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::env::temp_dir().join(format!("jarvis-say-{}-{}.wav", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let mut child = Command::new(exe)
+        .args(["-m"])
+        .arg(model)
+        .arg("-f")
+        .arg(&out)
+        .args(["--length_scale", "0.95"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .map_err(|_| "Não consegui arrancar a Piper.".to_owned())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(for_speech(text).as_bytes());
+    }
+    match child.wait() {
+        Ok(s) if s.success() => {}
+        Ok(s) => return Err(explain_exit("Piper", s)),
+        Err(_) => return Err("A Piper falhou.".into()),
+    }
+    let file = fs::File::open(&out).map_err(|_| "A Piper não gerou áudio.".to_owned())?;
+    let sink = rodio::DeviceSinkBuilder::open_default_sink().map_err(|_| "Não encontrei colunas nem auscultadores: vê o som do Windows.".to_owned())?;
+    if let Ok(player) = rodio::play(sink.mixer(), std::io::BufReader::new(file)) {
+        while !player.empty() {
+            if stop.load(Ordering::SeqCst) {
+                player.stop();
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let _ = fs::remove_file(&out);
+    Ok(())
 }
 
 pub(crate) fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
