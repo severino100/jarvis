@@ -131,7 +131,7 @@ pub fn hud_panel_tone(ui: &mut Ui, acc: Accent, tone: &str, add: impl FnOnce(&mu
         "danger" => (theme::alpha(theme::RED, 0.55), theme::RED),
         "warn" => (theme::alpha(theme::AMBER, 0.45), theme::AMBER),
         "ok" => (theme::alpha(theme::GREEN, 0.35), theme::GREEN),
-        _ => (theme::LINE, acc.main),
+        _ => (theme::alpha(acc.main, 0.30), acc.main),
     };
     let resp = Frame::new()
         .fill(theme::GLASS)
@@ -146,9 +146,13 @@ pub fn hud_panel_tone(ui: &mut Ui, acc: Accent, tone: &str, add: impl FnOnce(&mu
         .response;
     let over = ui.rect_contains_pointer(resp.rect);
     let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("panel-hover"), over, 0.18, egui::emath::easing::cubic_out);
+    // Glass sheen along the top edge and the HUD brackets, brighter under the pointer.
+    let sheen = egui::Rect::from_min_size(resp.rect.min + vec2(1.0, 1.0), vec2(resp.rect.width() - 2.0, (resp.rect.height() * 0.4).min(46.0)));
+    ui.painter().rect_filled(sheen, CornerRadius { nw: theme::R, ne: theme::R, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 200, 30, 10));
     if h > 0.01 {
-        ui.painter().rect_stroke(resp.rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::alpha(hover_c, 0.28 * h)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(resp.rect, CornerRadius::same(theme::R), Stroke::new(1.0, theme::alpha(hover_c, 0.45 * h)), egui::StrokeKind::Inside);
     }
+    brackets_len(ui, resp.rect, theme::alpha(theme::mix(hover_c, Color32::WHITE, 0.35), 0.55 + 0.4 * h), 12.0);
     resp
 }
 
@@ -156,8 +160,15 @@ pub fn brackets(ui: &Ui, r: egui::Rect, color: Color32) {
     brackets_len(ui, r, color, 14.0);
 }
 
-fn brackets_len(_ui: &Ui, _r: egui::Rect, _color: Color32, _k: f32) {
-    // The corner brackets belonged to the old HUD look; nothing is drawn now.
+/// The HUD corner brackets: four short L-shaped marks on the corners of a card.
+fn brackets_len(ui: &Ui, r: egui::Rect, color: Color32, k: f32) {
+    let r = r.shrink(1.5);
+    let s = Stroke::new(1.3, color);
+    let p = ui.painter();
+    for (c, dx, dy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+        p.line_segment([c, c + vec2(k * dx, 0.0)], s);
+        p.line_segment([c, c + vec2(0.0, k * dy)], s);
+    }
 }
 
 /// Section header: a quiet title and a hairline to the right.

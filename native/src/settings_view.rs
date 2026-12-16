@@ -7,7 +7,7 @@ use crate::{
 };
 use eframe::egui::{self, RichText, Ui};
 
-const ACCENTS: [(&str, &str); 6] = [("cyan", "Ciano"), ("orange", "Laranja"), ("green", "Verde"), ("violet", "Violeta"), ("red", "Vermelho"), ("ice", "Gelo")];
+const ACCENTS: [(&str, &str); 7] = [("yellow", "Amarelo"), ("blue", "Azul"), ("orange", "Laranja"), ("green", "Verde"), ("violet", "Violeta"), ("red", "Vermelho"), ("ice", "Gelo")];
 
 fn row(ui: &mut Ui, title: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(4.0);
@@ -208,7 +208,7 @@ pub fn view(ui: &mut Ui, acc: Accent, voice_ready: (bool, bool)) -> bool {
         row(ui, "Cor principal", "", |ui| {
             for (key, label) in ACCENTS {
                 let a = theme::accent(key);
-                let active = s.accent == key || (s.accent.is_empty() && key == "cyan");
+                let active = s.accent == key || (s.accent.is_empty() && key == "yellow");
                 let b = egui::Button::new(RichText::new(label).font(display(12.0)).color(if active { theme::BG } else { a.light }))
                     .fill(if active { a.main } else { theme::alpha(a.main, 0.08) })
                     .stroke(egui::Stroke::new(1.0, a.main))

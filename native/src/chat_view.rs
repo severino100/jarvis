@@ -96,8 +96,8 @@ pub fn page(ui: &mut Ui, chats: &[Chat], st: &mut ChatUi, acc: Accent) -> Vec<Ac
 
 fn list_entry(ui: &mut Ui, c: &Chat, active: bool, acc: Accent) -> egui::Response {
     let r = Frame::new()
-        .fill(if active { theme::alpha(acc.main, 0.13) } else { theme::GLASS })
-        .stroke(Stroke::new(1.0, theme::alpha(acc.main, if active { 0.3 } else { 0.1 })))
+        .fill(if active { theme::alpha(acc.main, 0.12) } else { theme::GLASS })
+        .stroke(Stroke::new(1.0, theme::alpha(acc.main, if active { 0.6 } else { 0.18 })))
         .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
@@ -264,12 +264,16 @@ fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) 
     match m.role.as_str() {
         "user" => {
             who(ui, if m.voice { "TU · POR VOZ" } else { "TU" }, theme::MUTED);
-            Frame::new().fill(theme::alpha(acc.main, 0.1)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.2))).corner_radius(CornerRadius::same(theme::R_SM)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            let card = Frame::new().fill(theme::alpha(acc.main, 0.09)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.5))).corner_radius(CornerRadius::same(theme::R)).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(egui::Label::new(RichText::new(&m.text).color(theme::BRIGHT)).wrap());
             });
+            ui_kit::brackets(ui, card.response.rect, theme::alpha(acc.main, 0.8));
         }
         "assistant" => {
+            // A glass card with the HUD brackets, like the cards around the orb.
+            let card = Frame::new().fill(Color32::from_rgba_unmultiplied(14, 13, 8, 225)).stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.30))).corner_radius(CornerRadius::same(theme::R)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             who(ui, &format!("JARVIS · {}", crate::chat::engine_label(crate::chat::msg_engine(m)).to_uppercase()), acc.main);
             // The marks for Jarvis ([[LEMBRAR: …]] and the others) are not for the person, also while streaming.
             if m.live {
@@ -292,6 +296,8 @@ fn message(ui: &mut Ui, c: &Chat, m: &Msg, acc: Accent, acts: &mut Vec<Action>) 
                     }
                 }
             }
+            });
+            ui_kit::brackets(ui, card.response.rect, theme::alpha(acc.light, 0.6));
         }
         "task" => {
             ui.horizontal(|ui| {
@@ -554,11 +560,11 @@ fn composer(ui: &mut Ui, c: &Chat, st: &mut ChatUi, acc: Accent, acts: &mut Vec<
     let draft = st.drafts.entry(c.id.clone()).or_default();
     // One card: the text on top, and under it who answers (mode, engine, model) on the left and Enviar on the right.
     let edge = if focused { theme::alpha(acc.main, 0.75) } else { theme::alpha(acc.main, 0.28) };
-    Frame::new()
-        .fill(theme::alpha(acc.main, 0.035))
+    let composer_card = Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(14, 13, 8, 235))
         .stroke(Stroke::new(1.0, edge))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin { left: 4, right: 8, top: 4, bottom: 8 })
+        .corner_radius(CornerRadius::same(theme::R))
+        .inner_margin(Margin { left: 6, right: 10, top: 6, bottom: 10 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let hint = if c.busy { "A responder… podes ir escrevendo a próxima." } else { "Escreve ao Jarvis" };
@@ -585,6 +591,7 @@ fn composer(ui: &mut Ui, c: &Chat, st: &mut ChatUi, acc: Accent, acts: &mut Vec<
                 });
             });
         });
+    ui_kit::brackets(ui, composer_card.response.rect, theme::alpha(acc.light, 0.6));
 }
 
 /// An email the Jarvis drafted: who, subject and body, with "Editar", "Abrir no Outlook" (a draft ready to send;

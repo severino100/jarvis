@@ -12,6 +12,7 @@ mod azdo;
 mod clap;
 mod cleanup;
 mod dashboard;
+mod hud;
 mod events;
 mod notify;
 mod prs;

@@ -4,9 +4,9 @@
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use std::{collections::BTreeMap, fs, sync::Arc};
 
-pub const BG: Color32 = Color32::from_rgb(0x0b, 0x0e, 0x14);
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x0f, 0x13, 0x1b);
-pub const GLASS: Color32 = Color32::from_rgb(0x14, 0x19, 0x23);
+pub const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x09);
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
+pub const GLASS: Color32 = Color32::from_rgb(0x12, 0x11, 0x0c);
 pub const TEXT: Color32 = Color32::from_rgb(0xdf, 0xe5, 0xee);
 pub const BRIGHT: Color32 = Color32::from_rgb(0xf5, 0xf7, 0xfb);
 pub const MUTED: Color32 = Color32::from_rgb(0x8d, 0x98, 0xaa);
@@ -15,9 +15,9 @@ pub const AMBER: Color32 = Color32::from_rgb(0xf4, 0xb4, 0x4a);
 pub const RED: Color32 = Color32::from_rgb(0xf2, 0x72, 0x72);
 pub const GREEN: Color32 = Color32::from_rgb(0x4c, 0xd9, 0xa0);
 /// Hairlines and card edges: neutral, so the accent is left for what is interactive.
-pub const LINE: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
+pub const LINE: Color32 = Color32::from_rgba_premultiplied(50, 40, 6, 70);
 /// A surface one step above `GLASS` (hover, inputs, selected rows).
-pub const RAISED: Color32 = Color32::from_rgb(0x1b, 0x21, 0x2d);
+pub const RAISED: Color32 = Color32::from_rgb(0x1e, 0x1c, 0x12);
 /// Corner radii: cards, controls and small tags.
 pub const R: u8 = 10;
 pub const R_SM: u8 = 7;
@@ -37,7 +37,8 @@ pub fn accent(key: &str) -> Accent {
         "violet" => ((0xa9, 0x8b, 0xff), (0xd6, 0xc9, 0xff)),
         "red" => ((0xff, 0x54, 0x70), (0xff, 0xa3, 0xb1)),
         "ice" => ((0xcf, 0xe3, 0xff), (0xff, 0xff, 0xff)),
-        _ => ((0x45, 0xd4, 0xff), (0x8f, 0xe6, 0xff)),
+        "blue" => ((0x45, 0xd4, 0xff), (0x8f, 0xe6, 0xff)),
+        _ => ((0xff, 0xc8, 0x1e), (0xff, 0xe0, 0x6b)),
     };
     Accent { main: Color32::from_rgb(main.0, main.1, main.2), light: Color32::from_rgb(light.0, light.1, light.2) }
 }
@@ -98,7 +99,7 @@ pub fn install_style(ctx: &egui::Context, acc: Accent) {
         v.override_text_color = Some(TEXT);
         v.panel_fill = BG;
         v.window_fill = GLASS;
-        v.extreme_bg_color = Color32::from_rgb(0x09, 0x0c, 0x11);
+        v.extreme_bg_color = Color32::from_rgb(0x04, 0x04, 0x05);
         v.faint_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 6);
         v.selection.bg_fill = alpha(acc.main, 0.3);
         v.selection.stroke = Stroke::new(1.0, acc.main);

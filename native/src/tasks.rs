@@ -553,3 +553,11 @@ pub fn open_list() -> Vec<Todo> {
     v.sort_by(|a, b| (a.due.is_none(), a.due.clone()).cmp(&(b.due.is_none(), b.due.clone())));
     v
 }
+
+impl TasksUi {
+    /// The titles of the first `n` open personal tasks (for the cards on the home).
+    pub fn open_titles(&mut self, n: usize) -> Vec<String> {
+        self.refresh(false);
+        self.tasks.iter().filter(|t| !t.done).take(n).map(|t| t.title.clone()).collect()
+    }
+}

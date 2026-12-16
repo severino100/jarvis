@@ -1,6 +1,7 @@
 //! Main window: sidebar (sprint, sections with counts, refresh), HUD background with the reactor, and the views.
 
 use crate::{
+    hud,
     agenda::{self, Agenda, AgendaUi},
     azdo,
     board::Board,
@@ -43,9 +44,54 @@ pub enum View {
     Process,
     /// Tradução em reuniões: what is said in Portuguese, spoken in another language (translate.rs).
     Translate,
+    /// The first screen: the orb and the cards (hud.rs). Every other view is a page a card leads to.
+    Briefing,
     /// A tab a team pack adds (`[[tab]]`): the index in `profile::pack_tabs`.
     Pack(usize),
     Settings,
+}
+
+
+/// Where a card on the orb screen leads: deeper (its own cards), to a page, or to a small action.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Section(View),
+    Go(View),
+    More,
+    Back,
+    Weather,
+    Briefing,
+    Notifications,
+}
+
+/// The spoken summary of the day. A narrator thread says one step after another (Piper) and moves `idx`; the screen
+/// shows the caption and brings that step's card in front. A step without a card is the closing line.
+struct Brief {
+    steps: Vec<(Option<LiveKind>, String)>,
+    idx: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When each step began, for the cards' entrance.
+    seen: Vec<Option<f64>>,
+}
+
+/// What a live card around the orb is, to know what its buttons do.
+#[derive(Clone, Copy, PartialEq)]
+enum LiveKind {
+    Tasks,
+    Weather,
+    Prs,
+    Music,
+    Agenda,
+    Notices,
+    Chats,
+    Sys,
+}
+
+/// The cards that open more cards around the orb; the others go straight to their page.
+fn has_children(v: View) -> bool {
+    // Every page opens in the middle straight away: sub-cards that all led to the same page were noise.
+    let _ = v;
+    false
 }
 
 const NAV: [(View, &str); 8] = [
@@ -81,7 +127,7 @@ pub fn menu_entries() -> Vec<(String, &'static str, bool)> {
 
 /// Whether a view belongs to the modes that are on and was not hidden by the person (Definições → O meu Jarvis).
 pub fn shown(v: View) -> bool {
-    (!dev_only(v) || crate::profile::dev()) && (!rh_only(v) || crate::profile::has_mode(crate::profile::RH)) && (matches!(v, View::Today | View::Settings) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
+    (!dev_only(v) || crate::profile::dev()) && (!rh_only(v) || crate::profile::has_mode(crate::profile::RH)) && (matches!(v, View::Today | View::Settings | View::Briefing) || !crate::profile::get().menu_hidden.contains(&menu_key(v)))
 }
 
 #[derive(Clone)]
@@ -159,7 +205,20 @@ pub struct JarvisApp {
     /// The view on screen and when it arrived (for the entrance), and a counter that restarts the section rule.
     view_shown: View,
     /// In a narrow window the menu is a drawer: opened with the Menu button, closed when a section is picked.
-    nav_open: bool,
+    /// The card open on the home (None = the first level) and when it opened.
+    section: Option<View>,
+    section_at: f64,
+    /// "Ver mais" is open: the cards that are not in the main row.
+    more: bool,
+    /// The live card (tasks, PRs, music, agenda) brought to the front of the orb.
+    front: Option<usize>,
+    /// Pages popped out into a window of their own.
+    popped: Vec<View>,
+    /// The spoken summary of the day that runs when "Hoje" is clicked.
+    brief: Option<Brief>,
+    shot_brief: bool,
+    /// How busy Jarvis is (0..1), for the orb in the home.
+    energy: f32,
     view_at: f64,
     view_seq: u64,
     /// "Começar" waiting for the engine choice.
@@ -185,12 +244,14 @@ fn view_from(name: &str) -> View {
         "translate" => View::Translate,
         "settings" => View::Settings,
         "jarvis" => View::Jarvis,
+        "today" | "hoje" => View::Today,
+        "briefing" | "hud" | "inicio" => View::Briefing,
         n if n.starts_with("pack") => View::Pack(n[4..].parse().unwrap_or(0)),
         "eu" => {
             settings_view::open_mine();
             View::Settings
         }
-        _ => View::Today,
+        _ => View::Briefing,
     }
 }
 
@@ -255,7 +316,14 @@ impl JarvisApp {
             start_choice: None,
             last_time: 0.0,
             view_shown: View::Today,
-            nav_open: false,
+            section: std::env::var("JARVIS_SHOT_SECTION").ok().map(|s| view_from(&s)),
+            section_at: 0.0,
+            more: false,
+            front: std::env::var("JARVIS_SHOT_FRONT").ok().and_then(|s| s.parse().ok()),
+            popped: Vec::new(),
+            brief: None,
+            shot_brief: false,
+            energy: 0.0,
             view_at: 0.0,
             view_seq: 0,
             boot: (!std::env::args().any(|a| a == "--hidden") && std::env::var("JARVIS_SHOT_RS").is_err() && !motion::reduced()).then_some(-1.0),
@@ -420,6 +488,7 @@ impl eframe::App for JarvisApp {
         let working = self.chats.with(|cs| cs.iter().any(|c| c.busy))
             || self.board.with(|b| b.loading)
             || self.prs.with(|p| p.loading)
+            || self.brief.is_some()
             || self.voice.with(|v| v.on && v.phase != "idle");
         let energy = motion::tween(ui.ctx(), egui::Id::unique("reactor-energy"), if working { 1.0 } else { 0.0 }, 0.6, 0.0);
         let speed = if motion::reduced() { 0.5 } else { 1.0 + 2.6 * energy };
@@ -427,7 +496,7 @@ impl eframe::App for JarvisApp {
         let t = self.reactor_phase;
         // A view of a mode that was switched off (or asked for by a screenshot) falls back to Hoje.
         if !shown(self.view) {
-            self.view = View::Today;
+            self.view = View::Briefing;
         }
 
         // The first run takes the whole window until it is done or skipped.
@@ -460,7 +529,7 @@ impl eframe::App for JarvisApp {
             });
             if done {
                 self.welcome = None;
-                self.view = View::Today;
+                self.view = View::Briefing;
                 self.view_at = now;
             }
             self.boot_overlay(ui.ctx(), acc, t, now);
@@ -468,54 +537,37 @@ impl eframe::App for JarvisApp {
             return;
         }
 
-        // Responsive: wide windows keep the menu on the left; narrow ones turn it into a drawer behind a Menu button.
-        let win_w = ui.ctx().content_rect().width();
-        let narrow = win_w < 860.0;
+        // Esc goes one level back: from a page to the cards, from the cards of a section to the first level.
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) && ui.ctx().memory(|m| m.focused().is_none()) && self.boot.is_none() {
+            if let Some(b) = self.brief.take() {
+                b.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else if self.front.take().is_some() {
+            } else if self.view != View::Briefing {
+                self.view = View::Briefing;
+            } else if self.section.is_some() {
+                self.section = None;
+                self.section_at = now;
+            } else if self.more {
+                self.more = false;
+                self.section_at = now;
+            }
+        }
+        self.energy = energy;
+        // The orb screen is always there. A page is not another screen: it comes to the front, in the middle, over
+        // the orb and its cards (the same way a card of the home comes to the front), and Esc or a click outside sends
+        // it back.
         if self.view != self.view_shown {
-            self.nav_open = false;
+            self.view_shown = self.view;
+            self.view_at = now;
+            self.view_seq += 1;
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("view-seq"), self.view_seq));
         }
-        if !narrow {
-            self.nav_open = false;
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+            self.home_screen(ui, acc);
+        });
+        if self.view != View::Briefing {
+            self.stage(&ui.ctx().clone(), acc, now);
         }
-        if !narrow || self.nav_open {
-            egui::Panel::left("nav")
-                .exact_size(if win_w < 1100.0 { 224.0 } else { 256.0 })
-                .resizable(false)
-                .frame(Frame::new().fill(theme::SIDEBAR).inner_margin(Margin { left: 14, right: 14, top: 18, bottom: 14 }).stroke(Stroke::new(1.0, theme::LINE)))
-                .show(ui, |ui| self.sidebar(ui, acc, t, energy));
-        }
-        let pad: i8 = if win_w < 640.0 { 12 } else if narrow { 18 } else if win_w < 1100.0 { 24 } else { 34 };
-
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG).inner_margin(Margin { left: pad, right: pad, top: if narrow { 12 } else { 28 }, bottom: 10 }))
-            .show(ui, |ui| {
-                if narrow {
-                    ui.horizontal(|ui| {
-                        if ui_kit::button(ui, if self.nav_open { "Fechar menu" } else { "Menu" }, false, acc).clicked() {
-                            self.nav_open = !self.nav_open;
-                        }
-                        ui.label(RichText::new("Jarvis").size(15.0).strong().color(theme::BRIGHT));
-                    });
-                    ui.add_space(6.0);
-                }
-                paint_grid(ui, acc);
-                // Each section arrives with a short fade and a small rise (state change, not choreography).
-                if self.view != self.view_shown {
-                    self.view_shown = self.view;
-                    self.view_at = now;
-                    self.view_seq += 1;
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("view-seq"), self.view_seq));
-                }
-                let k = motion::ease_out(((now - self.view_at) as f32 / 0.26).min(1.0));
-                if k < 1.0 {
-                    ui.set_opacity(0.15 + 0.85 * k);
-                    if !motion::reduced() {
-                        ui.add_space((1.0 - k) * 10.0);
-                    }
-                    ui.ctx().request_repaint();
-                }
-                self.content(ui, acc);
-            });
         self.start_dialog(&ui.ctx().clone(), acc);
         self.boot_overlay(ui.ctx(), acc, t, now);
         notify::draw(ui.ctx(), acc);
@@ -534,6 +586,7 @@ impl eframe::App for JarvisApp {
             self.resolve_conflicts_pr(&key);
         }
         self.chat_windows(&ctx, acc);
+        self.page_windows(&ctx, acc);
         self.voice_panel(&ctx, acc, t);
         self.music_window(&ctx, acc);
         self.notifications_window(&ctx, acc);
@@ -581,173 +634,740 @@ impl JarvisApp {
         let _ = &mut ui;
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, acc: theme::Accent, t: f32, energy: f32) {
-        let board = self.board.clone();
-        let voice_on = self.voice.with(|v| v.on);
-        let mut talk = false;
-        let dev = crate::profile::dev();
-        let me = if dev { None } else { Some(crate::profile::name()) };
-        board.with(|b| {
-            // Without the dev mode the board is not part of the screen (nor its sprint box and refresh).
-            let d = b.data.as_ref().filter(|_| dev);
-            ui.horizontal(|ui| {
-                let (rect, r) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::click());
-                paint_reactor(ui, rect, acc, t, energy, 1.0);
-                if r.on_hover_text("Falar com o Jarvis").clicked() {
-                    talk = true;
-                }
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Jarvis").font(ui_kit::display(22.0)).color(theme::BRIGHT));
-                    ui.label(RichText::new(me.as_deref().or(d.map(|d| d.me.name.as_str())).unwrap_or("A ligar…")).monospace().size(11.0).color(theme::MUTED));
-                });
-            });
-            ui.add_space(14.0);
+    /// The orb: a click starts a new, clean conversation (or ends the voice one that is on).
+    fn talk(&mut self) {
+        if self.voice.with(|v| v.on) {
+            self.voice.toggle();
+        } else {
+            self.chat_ui.selected = Some(self.chats.create(None, None, None));
+            self.view = View::Jarvis;
+        }
+    }
 
-            if dev {
-                Frame::new()
-                    .fill(theme::GLASS)
-                    .stroke(Stroke::new(1.0, theme::LINE))
-                    .corner_radius(CornerRadius::same(theme::R))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match d {
-                            Some(d) => sprint_box(ui, d, acc),
-                            None => {
-                                ui.label(RichText::new("Sprint").font(ui_kit::display(13.0)).color(acc.light));
-                                ui.label(RichText::new(if b.loading { "A ler o Azure DevOps…" } else { "Sem dados" }).small().color(theme::MUTED));
+    /// A page, in the middle over the orb screen: the same kind of card as the ones that come to the front on the
+    /// home. Esc, "Fechar" or a click outside send it back.
+    fn stage(&mut self, ctx: &egui::Context, acc: theme::Accent, now: f64) {
+        let screen = ctx.content_rect();
+        let w = (screen.width() * 0.80).clamp(480.0, 1180.0).min(screen.width() - 24.0);
+        let h = (screen.height() * 0.88).min(screen.height() - 24.0);
+        let frame = Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(10, 9, 6, 246))
+            .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.55)))
+            .corner_radius(CornerRadius::same(theme::R))
+            .inner_margin(Margin::symmetric(24, 16));
+        let modal = egui::Modal::new(egui::Id::unique("stage")).backdrop_color(Color32::from_black_alpha(150)).frame(frame).show(ctx, |ui| {
+            ui.set_width(w - 48.0);
+            ui.set_height(h - 32.0);
+            let k = motion::ease_out(((now - self.view_at) as f32 / 0.26).min(1.0));
+            if k < 1.0 {
+                ui.set_opacity(0.15 + 0.85 * k);
+                ui.ctx().request_repaint();
+            }
+            // Corner brackets, as on every card.
+            let r = ui.max_rect().expand2(vec2(23.0, 15.0));
+            let p = ui.ctx().layer_painter(ui.layer_id());
+            let s = Stroke::new(1.5, theme::alpha(acc.light, 0.7));
+            for (c, dx, dy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+                p.line_segment([c, c + vec2(16.0 * dx, 0.0)], s);
+                p.line_segment([c, c + vec2(0.0, 16.0 * dy)], s);
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui_kit::button(ui, "Fechar  ✕", false, acc).on_hover_text("Volta ao orbe (Esc)").clicked() {
+                            self.view = View::Briefing;
+                        }
+                        if ui_kit::button(ui, "Abrir em janela", false, acc).on_hover_text("Tira esta página do orbe para uma janela só dela").clicked() {
+                            if !self.popped.contains(&self.view) {
+                                self.popped.push(self.view);
                             }
+                            self.view = View::Briefing;
                         }
                     });
-                ui.add_space(10.0);
-            }
-            if voice_button(ui, voice_on, acc).clicked() {
-                talk = true;
-            }
-            ui.add_space(10.0);
+                });
+                self.content(ui, acc);
+            });
+        });
+        if modal.should_close() {
+            self.view = View::Briefing;
+        }
+    }
 
-            // The menu scrolls in the height left above the bottom part (measured on the previous frame), so in a
-            // short window the bottom part never covers the last entries.
-            let bottom_id = egui::Id::unique("nav-bottom-height");
-            let bottom_h = ui.ctx().data(|m| m.get_temp::<f32>(bottom_id)).unwrap_or(40.0);
-            let nav_h = (ui.available_height() - bottom_h - 10.0).max(60.0);
-            egui::ScrollArea::vertical().id_salt("nav-scroll").max_height(nav_h).auto_shrink([false, true]).show(ui, |ui| {
-                // The active highlight is one shape that slides between entries; its slot is reserved under them.
-                // Its position is kept relative to the top of the menu, so scrolling does not make it lag behind.
-                let top = ui.min_rect().top();
-                let highlight = ui.painter().add(egui::Shape::Noop);
-                let mut active_rect = None;
-                let entries: Vec<(View, String)> = NAV.into_iter().filter(|(v, _)| shown(*v)).map(|(v, l)| (v, l.to_owned())).chain(crate::profile::pack_tabs().into_iter().enumerate().map(|(i, t)| (View::Pack(i), t.title))).collect();
-                for (view, label) in entries {
-                    let label = label.as_str();
-                    let count = d.and_then(|d| match view {
-                        View::Work => Some(d.now.iter().filter(|i| i.owner.is_some()).count() + d.mine_refined.len()).filter(|n| *n > 0),
-                        _ => None,
-                    });
-                    let count = count.or(match view {
-                        View::Tasks => Some(self.tasks_ui.open_count()).filter(|n| *n > 0),
-                        View::Prs => self.prs.with(|p| p.data.as_ref().map(|x| x.active.len())),
-                        View::Chat => Some(self.chats.with(|cs| cs.iter().filter(|c| c.busy).count())).filter(|n| *n > 0),
-                        _ => None,
-                    });
-                    let pr_alert = view == View::Prs && self.prs.with(|p| p.data.as_ref().is_some_and(|x| x.active.iter().any(|pr| !pr.open_threads.is_empty())));
-                    let alert = d.is_some_and(|d| match view {
-                        View::Work => d.now.iter().any(|i| i.back.is_some()) || d.tasks.iter().any(|t| !views::task_flags(t).is_empty()),
-                        _ => false,
-                    });
-                    let r = nav_item(ui, label, self.view == view, count, alert || pr_alert, acc);
-                    if self.view == view {
-                        active_rect = Some(r.rect.translate(vec2(0.0, -top)));
-                    }
-                    if r.clicked() {
-                        self.view = view;
-                    }
+    /// (count, alert dot) for a card on the home, the numbers the menu used to carry.
+    fn nav_meta(&mut self, view: View) -> (Option<usize>, bool) {
+        let dev = crate::profile::dev();
+        self.board.with(|b| {
+            let d = b.data.as_ref().filter(|_| dev);
+            let count = d.and_then(|d| match view {
+                View::Work => Some(d.now.iter().filter(|i| i.owner.is_some()).count() + d.mine_refined.len()).filter(|n| *n > 0),
+                _ => None,
+            });
+            let count = count.or(match view {
+                View::Tasks => Some(self.tasks_ui.open_count()).filter(|n| *n > 0),
+                View::Prs => self.prs.with(|p| p.data.as_ref().map(|x| x.active.len())),
+                View::Chat => Some(self.chats.with(|cs| cs.iter().filter(|c| c.busy).count())).filter(|n| *n > 0),
+                _ => None,
+            });
+            let pr_alert = view == View::Prs && self.prs.with(|p| p.data.as_ref().is_some_and(|x| x.active.iter().any(|pr| !pr.open_threads.is_empty())));
+            let alert = d.is_some_and(|d| match view {
+                View::Work => d.now.iter().any(|i| i.back.is_some()) || d.tasks.iter().any(|t| !views::task_flags(t).is_empty()),
+                _ => false,
+            });
+            (count, alert || pr_alert)
+        })
+    }
+
+    /// The cards of the first level, in order, each with where it leads. Their lines are live: what is left to do,
+    /// the PRs to review or fix, the next meeting, what is playing.
+    fn home_items(&mut self) -> Vec<(Target, hud::NavCard)> {
+        let card = |tag: &str, title: &str, detail: String, (badge, alert): (Option<usize>, bool)| hud::NavCard { tag: tag.to_owned(), title: title.to_owned(), detail, badge, alert };
+        let dev = crate::profile::dev();
+        let work_line = self.board.with(|b| {
+            b.data.as_ref().filter(|_| dev).map(|d| {
+                let mine = d.now.iter().filter(|i| i.owner.is_some()).count();
+                let back = d.now.iter().filter(|i| i.back.is_some()).count();
+                let mut s = format!("{mine} em curso");
+                if back > 0 {
+                    s += &format!(" · {back} voltaram do QA");
                 }
-                // Notifications are not a page: this opens their own window, with the number not yet read.
+                if !d.review.is_empty() {
+                    s += &format!(" · {} em revisão", d.review.len());
+                }
+                s
+            })
+        });
+        let (to_review, to_fix) = self.prs.with(|p| p.data.as_ref().map(|x| (x.to_review.len(), x.active.iter().filter(|pr| !pr.open_threads.is_empty()).count())).unwrap_or((0, 0)));
+        let prs_loaded = self.prs.with(|p| p.data.is_some());
+        let next_meeting = {
+            let now = chrono::Local::now();
+            agenda::today_all(&self.agenda).into_iter().find(|e| !e.all_day && e.start_at().is_some_and(|s| s >= now)).map(|e| format!("{} · {}", e.start_at().map(|s| s.format("%H:%M").to_string()).unwrap_or_default(), e.subject))
+        };
+        let mut v: Vec<(Target, hud::NavCard)> = Vec::new();
+        if let Some(w) = crate::assist::cached_forecast() {
+            let mut d = format!("{} · {}", w.place, w.desc);
+            if let (Some(max), Some(min)) = (w.max, w.min) {
+                d += &format!(" · máx {max}° mín {min}°");
+            }
+            if let Some(r) = w.rain.filter(|r| *r >= 20) {
+                d += &format!(" · chuva {r} %");
+            }
+            v.push((Target::Weather, card("CLIMA", &w.now.map(|n| format!("{n}°")).unwrap_or_else(|| "—".into()), d, (None, false))));
+        }
+        v.push((Target::Go(View::Jarvis), card("VOZ E TEXTO", "Falar com o Jarvis", "Pergunta, pede tarefas e e-mails em rascunho.".into(), (None, false))));
+        for (view, label) in NAV.into_iter().filter(|(v, _)| shown(*v)) {
+            let (tag, detail) = match view {
+                View::Today => ("RESUMO", "Ouve o dia: o tempo, música, tarefas e reuniões.".to_owned()),
+                View::Work => ("BOARD", work_line.clone().unwrap_or_else(|| "Refined, a fazer, para pegar, revisão e horas.".into())),
+                View::Tasks => ("LISTA", "As tuas tarefas e o que vem do Notion.".to_owned()),
+                View::Prs if prs_loaded => ("CÓDIGO", format!("{to_review} por rever · {to_fix} a corrigir")),
+                View::Prs => ("CÓDIGO", "Os teus pull requests e os que te pedem revisão.".to_owned()),
+                View::Chat => ("CONVERSAS", "A análise de cada item, por escrito ou por voz.".to_owned()),
+                View::Process => ("RH", "Fases, critérios e modelos do teu processo.".to_owned()),
+                View::Translate => ("REUNIÕES", "Falas em português, a reunião ouve noutra língua.".to_owned()),
+                View::Cleanup => ("MANUTENÇÃO", "Worktrees e anexos que já não fazem falta.".to_owned()),
+                _ => ("", String::new()),
+            };
+            let mut meta = self.nav_meta(view);
+            if view == View::Prs {
+                meta = (Some(to_review + to_fix).filter(|n| *n > 0), to_fix > 0);
+            }
+            let target = if view == View::Today { Target::Briefing } else if has_children(view) { Target::Section(view) } else { Target::Go(view) };
+            v.push((target, card(tag, label, detail, meta)));
+            if view == View::Today {
+                v.push((Target::Go(View::Today), card("PÁGINA", "Hoje · página", "O trabalho, o que está livre e a agenda do dia.".into(), (None, false))));
+            }
+            if view == View::Tasks && shown(View::Agenda) {
+                v.push((Target::Go(View::Agenda), card("AGENDA", "Agenda", next_meeting.clone().map(|m| format!("A seguir: {m}")).unwrap_or_else(|| "A tua semana do Outlook, como no Teams.".into()), (None, false))));
+            }
+        }
+        for (i, t) in crate::profile::pack_tabs().into_iter().enumerate() {
+            v.push((Target::Go(View::Pack(i)), card("EQUIPA", &t.title, t.about.clone(), (None, false))));
+        }
+        v.push((Target::Notifications, card("AVISOS", "Notificações", "Novidades do board, dos PRs e das reuniões.".into(), (Some(notify::unread()).filter(|n| *n > 0), false))));
+        v.push((Target::Go(View::Settings), card("SISTEMA", "Definições", "Cor, tamanho, avisos, voz e o teu perfil.".into(), (None, false))));
+        v
+    }
+
+    /// The cards a card opens, with real lines (the first item of each list); the last one opens the full page.
+    fn section_children(&mut self, view: View) -> Vec<(Target, hud::NavCard)> {
+        let card = |tag: &str, title: &str, detail: String, badge: Option<usize>, alert: bool| hud::NavCard { tag: tag.to_owned(), title: title.to_owned(), detail, badge, alert };
+        let first = |it: Option<&crate::azdo::Item>, empty: &str| it.map(|i| format!("#{} {}", i.id, i.title)).unwrap_or_else(|| empty.to_owned());
+        let mut v: Vec<(Target, hud::NavCard)> = Vec::new();
+        match view {
+            View::Work | View::Today => {
+                self.board.with(|b| {
+                    if let Some(d) = b.data.as_ref() {
+                        let mine: Vec<_> = d.now.iter().filter(|i| i.owner.is_some()).collect();
+                        let back: Vec<_> = d.now.iter().filter(|i| i.back.is_some()).collect();
+                        v.push((Target::Go(view), card("A FAZER", "Em curso", first(mine.first().copied(), "Nada em curso."), Some(mine.len()).filter(|n| *n > 0), false)));
+                        v.push((Target::Go(view), card("QA", "Voltaram do QA", first(back.first().copied(), "Nada devolvido."), Some(back.len()).filter(|n| *n > 0), !back.is_empty())));
+                        v.push((Target::Go(view), card("REVISÃO", "Em revisão e QA", first(d.review.first(), "Nada em revisão."), Some(d.review.len()).filter(|n| *n > 0), false)));
+                        v.push((Target::Go(view), card("REFINED", "Refined meus", first(d.mine_refined.first(), "Nada atribuído."), Some(d.mine_refined.len()).filter(|n| *n > 0), false)));
+                    }
+                });
+                if view == View::Today && shown(View::Prs) {
+                    let (r, f) = self.prs.with(|p| p.data.as_ref().map(|x| (x.to_review.len(), x.active.iter().filter(|pr| !pr.open_threads.is_empty()).count())).unwrap_or((0, 0)));
+                    v.push((Target::Section(View::Prs), card("CÓDIGO", "PRs", format!("{r} por rever · {f} a corrigir"), Some(r + f).filter(|n| *n > 0), f > 0)));
+                }
+                if view == View::Today {
+                    v.push((Target::Go(View::Agenda), card("AGENDA", "Agenda de hoje", format!("{} compromissos", agenda::today_all(&self.agenda).len()), None, false)));
+                }
+            }
+            View::Prs => {
+                let data = self.prs.with(|p| p.data.clone()).unwrap_or_default();
+                let line = |p: Option<&crate::prs::Pr>, empty: &str| p.map(|p| format!("!{} {}", p.id, p.title)).unwrap_or_else(|| empty.to_owned());
+                let fix: Vec<_> = data.active.iter().filter(|p| !p.open_threads.is_empty()).collect();
+                v.push((Target::Go(View::Prs), card("REVER", "Por rever", line(data.to_review.first(), "Nada para rever."), Some(data.to_review.len()).filter(|n| *n > 0), false)));
+                v.push((Target::Go(View::Prs), card("CORRIGIR", "A corrigir", line(fix.first().copied(), "Sem comentários abertos."), Some(fix.len()).filter(|n| *n > 0), !fix.is_empty())));
+                v.push((Target::Go(View::Prs), card("OS MEUS", "Os meus abertos", line(data.active.first(), "Nenhum aberto."), Some(data.active.len()).filter(|n| *n > 0), false)));
+            }
+            View::Tasks => {
+                let n = self.tasks_ui.open_count();
+                v.push((Target::Go(View::Tasks), card("LISTA", "Abertas", format!("{n} por fazer"), Some(n).filter(|n| *n > 0), false)));
+            }
+            View::Chat => {
+                let busy = self.chats.with(|cs| cs.iter().filter(|c| c.busy).count());
+                v.push((Target::Go(View::Chat), card("CONVERSAS", "A trabalhar", format!("{busy} em curso"), Some(busy).filter(|n| *n > 0), false)));
+            }
+            _ => {}
+        }
+        let (title, _) = NAV.iter().find(|(x, _)| *x == view).copied().unwrap_or((view, "Abrir"));
+        let _ = title;
+        let label = NAV.iter().find(|(x, _)| *x == view).map(|(_, l)| *l).unwrap_or("Abrir");
+        v.push((Target::Go(view), card("PÁGINA", &format!("Abrir {label}"), "Tudo num só ecrã, com os detalhes e as ações.".into(), None, false)));
+        v
+    }
+
+    /// "Hoje": Jarvis says the weather, suggests music and sums up the tasks and the meetings of the day, while the
+    /// cards arrive one by one. Clicking again (or Esc) stops it.
+    fn start_briefing(&mut self, ctx: &egui::Context) {
+        use chrono::Timelike;
+        use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc};
+        if let Some(b) = self.brief.take() {
+            b.stop.store(true, Ordering::SeqCst);
+            return;
+        }
+        if self.voice.with(|v| v.on) {
+            return;
+        }
+        let short = |s: &str| -> String {
+            let s = s.trim();
+            if s.chars().count() > 70 { format!("{}…", s.chars().take(70).collect::<String>().trim_end()) } else { s.to_owned() }
+        };
+        let list = |v: &[String]| -> String {
+            match v.len() {
+                0 => String::new(),
+                1 => v[0].clone(),
+                n => format!("{} e {}", v[..n - 1].join(", "), v[n - 1]),
+            }
+        };
+        let first = crate::profile::name().split_whitespace().next().unwrap_or("").to_owned();
+        let hello = match chrono::Local::now().hour() {
+            6..=12 => "Bom dia",
+            13..=19 => "Boa tarde",
+            _ => "Boa noite",
+        };
+        let mut steps: Vec<(Option<LiveKind>, String)> = Vec::new();
+        // The weather.
+        let greet = if first.is_empty() { format!("{hello}.") } else { format!("{hello}, {first}.") };
+        steps.push((
+            Some(LiveKind::Weather),
+            match crate::assist::cached_forecast() {
+                Some(w) => {
+                    let mut t = format!("{greet} Em {} estão {} graus, {}.", w.place, w.now.map(|n| n.to_string()).unwrap_or_else(|| "—".into()), w.desc);
+                    if let (Some(max), Some(min)) = (w.max, w.min) {
+                        t += &format!(" A máxima é de {max} e a mínima de {min}.");
+                    }
+                    if let Some(r) = w.rain.filter(|r| *r >= 40) {
+                        t += &format!(" Há {r} por cento de probabilidade de chuva, leva guarda-chuva.");
+                    }
+                    t
+                }
+                None => format!("{greet} Ainda não consegui ver o tempo lá fora."),
+            },
+        ));
+        // Music.
+        let np = self.music.now();
+        let favs: Vec<String> = crate::music::favorites().into_iter().map(|(n, _)| n).take(2).collect();
+        steps.push((
+            Some(LiveKind::Music),
+            if !np.app.is_empty() && np.playing {
+                format!("Estás a ouvir {}{}. Boa companhia para o dia.", np.title, if np.artist.is_empty() { String::new() } else { format!(", de {}", np.artist) })
+            } else if !favs.is_empty() {
+                format!("Para acompanhar o dia, sugiro música: {}. Tens à mão nos teus favoritos, é só carregar.", list(&favs.iter().map(|n| format!("a lista {n}")).collect::<Vec<_>>()))
+            } else {
+                "Para acompanhar o dia, podes abrir o Spotify ou o Apple Music aqui no cartão.".to_owned()
+            },
+        ));
+        // What there is to do.
+        let dev = crate::profile::dev();
+        let (titles, back, review): (Vec<String>, usize, usize) = if dev {
+            self.board
+                .with(|b| {
+                    b.data.as_ref().map(|d| {
+                        let mine: Vec<String> = d.now.iter().filter(|i| i.owner.is_some()).map(|i| format!("o {}, {}", i.id, short(&i.title))).collect();
+                        (mine, d.now.iter().filter(|i| i.back.is_some()).count(), d.review.len())
+                    })
+                })
+                .unwrap_or_default()
+        } else {
+            (self.tasks_ui.open_titles(9).iter().map(|t| short(t)).collect(), 0, 0)
+        };
+        steps.push((
+            Some(LiveKind::Tasks),
+            if titles.is_empty() {
+                if dev && self.board.with(|b| b.data.is_none()) { "As tarefas ainda estão a carregar; já as vês aqui no cartão.".to_owned() } else { "Não tens tarefas em curso neste momento.".to_owned() }
+            } else {
+                let mut t = format!("Tens {} {} em aberto. As primeiras: {}.", titles.len(), if titles.len() == 1 { "tarefa" } else { "tarefas" }, list(&titles.iter().take(3).cloned().collect::<Vec<_>>()));
+                if back > 0 {
+                    t += &format!(" {back} voltaram do QA, merecem atenção.");
+                }
+                if review > 0 {
+                    t += &format!(" E {review} estão em revisão.");
+                }
+                t
+            },
+        ));
+        if shown(View::Prs) {
+            let (r, f) = self.prs.with(|p| p.data.as_ref().map(|x| (x.to_review.len(), x.active.iter().filter(|pr| !pr.open_threads.is_empty()).count())).unwrap_or((0, 0)));
+            if r + f > 0 {
+                steps.push((Some(LiveKind::Prs), format!("Nos pull requests, tens {r} por rever e {f} a corrigir.")));
+            }
+        }
+        // The meetings.
+        let ev = agenda::today_all(&self.agenda);
+        steps.push((
+            Some(LiveKind::Agenda),
+            if ev.is_empty() {
+                "Hoje não tens reuniões. O dia é todo teu.".to_owned()
+            } else {
+                let parts: Vec<String> = ev.iter().take(3).map(|e| if e.all_day { short(&e.subject) } else { format!("às {}, {}", e.start_at().map(|s| s.format("%H:%M").to_string()).unwrap_or_default(), short(&e.subject)) }).collect();
+                format!("Hoje tens {} {}: {}.", ev.len(), if ev.len() == 1 { "reunião" } else { "reuniões" }, list(&parts))
+            },
+        ));
+        steps.push((None, "Este é o resumo do dia. Diz-me por onde queres começar.".to_owned()));
+        let idx = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (texts, idx2, stop2, ctx2) = (steps.iter().map(|s| s.1.clone()).collect::<Vec<_>>(), idx.clone(), stop.clone(), ctx.clone());
+        let wait = move |ms: u64, stop: &AtomicBool| {
+            let mut e = 0;
+            while e < ms && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                e += 50;
+            }
+        };
+        std::thread::spawn(move || {
+            for (i, t) in texts.iter().enumerate() {
+                if stop2.load(Ordering::SeqCst) {
+                    return;
+                }
+                idx2.store(i, Ordering::SeqCst);
+                ctx2.request_repaint();
+                // Without a voice (Piper missing) the captions still run, at reading pace.
+                if std::env::var_os("JARVIS_SHOT_BRIEF").is_some() || crate::voice::speak_text(t, &stop2).is_err() {
+                    wait(t.chars().count() as u64 * 55 + 800, &stop2);
+                }
+                wait(450, &stop2);
+            }
+            idx2.store(texts.len(), Ordering::SeqCst);
+            ctx2.request_repaint();
+        });
+        let n = steps.len();
+        self.brief = Some(Brief { steps, idx, stop, seen: vec![None; n] });
+        self.front = None;
+        self.section = None;
+        self.more = false;
+    }
+
+    /// The few controls that float over the orb screen (it has no bar, as in the video): update, sprint, refresh,
+    /// notifications, settings and full screen.
+    fn home_overlay(&mut self, ctx: &egui::Context, acc: theme::Accent) {
+        let dev = crate::profile::dev();
+        let board = self.board.clone();
+        egui::Area::new(egui::Id::unique("home-overlay")).anchor(egui::Align2::RIGHT_TOP, vec2(-16.0, 12.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                update_box(ui, acc);
+                if dev {
+                    board.with(|b| {
+                        if let Some(d) = b.data.as_ref() {
+                            let left = ui_kit::parse(&d.sprint.finish).map(|f| (f.date_naive() - chrono::Local::now().date_naive()).num_days().max(0)).unwrap_or(0);
+                            ui.label(RichText::new(format!("{} · {left} d", d.sprint.name)).monospace().size(12.0).color(acc.light));
+                        }
+                        if ui_kit::button(ui, if b.loading { "A atualizar…" } else { "Atualizar" }, false, acc).clicked() {
+                            board.refresh();
+                        }
+                    });
+                }
                 let unread = notify::unread();
-                if nav_item(ui, "Notificações", self.notif_open, Some(unread).filter(|n| *n > 0), false, acc).clicked() {
+                if ui_kit::button(ui, &if unread > 0 { format!("Notificações · {unread}") } else { "Notificações".to_owned() }, false, acc).clicked() {
                     self.notif_open = true;
                     self.notif_focus = true;
                 }
-                let shown = motion::tween(ui.ctx(), egui::Id::unique("nav-highlight-alpha"), if active_rect.is_some() { 1.0 } else { 0.0 }, 0.2, 0.0);
-                if let Some(r) = active_rect.or_else(|| ui.ctx().data(|d| d.get_temp::<Rect>(egui::Id::unique("nav-highlight-last")))) {
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("nav-highlight-last"), r));
-                    let y = motion::tween(ui.ctx(), egui::Id::unique("nav-highlight-y"), r.top(), 0.3, r.top());
-                    let rect = Rect::from_min_size(pos2(r.left(), top + y), r.size());
-                    ui.painter().set(
-                        highlight,
-                        egui::Shape::Rect(egui::epaint::RectShape::new(rect, CornerRadius::same(theme::R_SM), theme::alpha(acc.main, 0.12 * shown), Stroke::NONE, StrokeKind::Inside)),
-                    );
+                if ui_kit::button(ui, "Definições", false, acc).clicked() {
+                    self.view = View::Settings;
+                }
+                let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if fullscreen_button(ui, full, acc).on_hover_text(if full { "Sair do ecrã inteiro (F11 ou Esc)" } else { "Ecrã inteiro (F11)" }).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
             });
+        });
+    }
 
-            // Short, with the whole sentence on hover: a long note took several lines of the menu.
-            let note = self.hotkey_note.clone();
-            let hotkey_note = |ui: &mut Ui| {
-                if let Some(note) = &note {
-                    ui.label(RichText::new("Ctrl+Alt+J ocupado").small().color(theme::AMBER)).on_hover_text(note);
-                }
+    /// The orb screen. Every level keeps the same layout (big orb, side panels, greeting) and only the row of cards
+    /// changes: the main ones (weather, tasks, PRs, agenda, music…) with "Ver mais" at the end; a card with cards of
+    /// its own, or "Ver mais", swaps the row for those and puts "Voltar" first.
+    fn home_screen(&mut self, ui: &mut Ui, acc: theme::Accent) {
+        use chrono::{Datelike, Timelike};
+        self.home_overlay(&ui.ctx().clone(), acc);
+        // Dev aid for screenshots: starts the briefing by itself (silent).
+        if self.brief.is_none() && std::env::var_os("JARVIS_SHOT_BRIEF").is_some() && !self.shot_brief {
+            self.shot_brief = true;
+            self.start_briefing(&ui.ctx().clone());
+        }
+        let now = motion::now(ui.ctx());
+        let clone = |c: &hud::NavCard| hud::NavCard { tag: c.tag.clone(), title: c.title.clone(), detail: c.detail.clone(), badge: c.badge, alert: c.alert };
+        // The main cards, in this order and at most six; everything else waits behind "Ver mais".
+        let rank = |t: &Target| match t {
+            Target::Weather => Some(0),
+            Target::Section(View::Work) | Target::Go(View::Work) => Some(1),
+            Target::Section(View::Prs) | Target::Go(View::Prs) => Some(2),
+            Target::Go(View::Agenda) => Some(3),
+            Target::Briefing => Some(5),
+            Target::Section(View::Tasks) | Target::Go(View::Tasks) => Some(6),
+            _ => None,
+        };
+        let all = self.home_items();
+        let mut main: Vec<(usize, Target, hud::NavCard)> = Vec::new();
+        let mut rest: Vec<(Target, hud::NavCard)> = Vec::new();
+        for (t, c) in all {
+            match rank(&t) {
+                Some(r) => main.push((r, t, c)),
+                None => rest.push((t, c)),
+            }
+        }
+        main.sort_by_key(|m| m.0);
+        for (_, t, c) in main.split_off(main.len().min(6)) {
+            rest.push((t, c));
+        }
+        let more_card = hud::NavCard { tag: "MAIS".into(), title: "Ver mais".into(), detail: "Chat, tradução, limpeza, equipa, avisos e definições.".into(), badge: Some(rest.len()).filter(|n| *n > 0), alert: false };
+        let mut roots: Vec<(Target, hud::NavCard)> = main.into_iter().map(|(_, t, c)| (t, c)).collect();
+        if !rest.is_empty() {
+            roots.push((Target::More, more_card));
+        }
+        let back = (Target::Back, hud::NavCard { tag: "VOLTAR".into(), title: "‹  Voltar".into(), detail: "Aos cards anteriores (Esc).".into(), badge: None, alert: false });
+        let (mut targets, mut cards): (Vec<Target>, Vec<hud::NavCard>) = match (self.section, self.more) {
+            (Some(v), _) => self.section_children(v).into_iter().unzip(),
+            (None, true) => rest.iter().map(|(t, c)| (*t, clone(c))).unzip(),
+            _ => roots.iter().map(|(t, c)| (*t, clone(c))).unzip(),
+        };
+        if self.section.is_some() || self.more {
+            targets.insert(0, back.0);
+            cards.insert(0, back.1);
+        }
+        let working = self.energy > 0.3;
+        let speaking = self.voice.with(|v| v.on && v.phase == "speaking");
+        let label_of = |v: View| NAV.iter().find(|(x, _)| *x == v).map(|(_, l)| *l).unwrap_or("");
+        let first = crate::profile::name().split_whitespace().next().unwrap_or("").to_owned();
+        let status = match (self.section, self.more) {
+            (Some(v), _) => label_of(v).to_uppercase(),
+            (None, true) => "MAIS".to_owned(),
+            _ => (if speaking { "FALANDO" } else if working { "A TRABALHAR" } else { "EM ESPERA" }).to_owned(),
+        };
+        let local = chrono::Local::now();
+        let hello = match local.hour() {
+            6..=12 => "Bom dia",
+            13..=19 => "Boa tarde",
+            _ => "Boa noite",
+        };
+        let greeting = if first.is_empty() { format!("{hello}.") } else { format!("{hello}, {first}.") };
+        const DAYS: [&str; 7] = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
+        const MONTHS: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+        let sub = format!("{}, {} de {} · {}", DAYS[local.weekday().num_days_from_monday() as usize], local.day(), MONTHS[local.month0() as usize], local.format("%H:%M"));
+        // The live cards around the orb: what is left to do, the PRs, what is playing, today's meetings.
+        let dev = crate::profile::dev();
+        let mut live: Vec<hud::LiveCard> = Vec::new();
+        let mut kinds: Vec<LiveKind> = Vec::new();
+        let mut task_ids: Vec<i64> = Vec::new();
+        // (PR key, true when it is one to fix) for each line of the PRs card.
+        let mut pr_lines: Vec<(String, bool)> = Vec::new();
+        let lc = |tag: &str, title: &str, lines: Vec<(String, bool)>, badge: Option<usize>, buttons: Vec<String>| hud::LiveCard { tag: tag.to_owned(), title: title.to_owned(), lines, badge, buttons, clickable: !matches!(tag, "MÚSICA" | "CLIMA"), at: None };
+        {
+            let (lines, badge, ids) = if dev {
+                self.board.with(|b| {
+                    b.data.as_ref().map(|d| {
+                        let mine: Vec<&azdo::Item> = d.now.iter().filter(|i| i.owner.is_some()).collect();
+                        (mine.iter().map(|i| (format!("#{} {}", i.id, i.title), i.back.is_some())).collect::<Vec<_>>(), mine.len(), mine.iter().map(|i| i.id).collect::<Vec<_>>())
+                    })
+                })
+                .unwrap_or_default()
+            } else {
+                let t = self.tasks_ui.open_titles(9);
+                let n = t.len();
+                (t.into_iter().map(|x| (x, false)).collect(), n, Vec::new())
             };
-            let bottom = ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    if ui_kit::button(ui, "Definições", false, acc).clicked() {
-                        self.view = View::Settings;
+            task_ids = ids;
+            live.push(lc("TAREFAS", "As minhas tarefas", lines, Some(badge).filter(|n| *n > 0), vec!["Abrir tarefas".into(), "Janela".into()]));
+            kinds.push(LiveKind::Tasks);
+        }
+        let music = self.music.now();
+        let favs = crate::music::favorites();
+        {
+            let mut buttons: Vec<String> = if music.title.is_empty() { vec!["Spotify".into(), "Apple Music".into()] } else { vec!["⏮".into(), (if music.playing { "⏸  Pausar" } else { "▶  Tocar" }).into(), "⏭".into()] };
+            buttons.extend(favs.iter().take(2).map(|(n, _)| format!("♪ {n}")));
+            let lines = if music.title.is_empty() {
+                vec![("Nada a tocar neste momento.".to_owned(), false), ("Abre o Spotify ou o Apple Music.".to_owned(), false)]
+            } else {
+                let pos = format!("{}{} / {}", if music.app.is_empty() { String::new() } else { format!("{} · ", music.app) }, crate::music::clock(music.position_now()), crate::music::clock(music.duration));
+                vec![(music.title.clone(), false), (music.artist.clone(), false), (pos, false)]
+            };
+            live.push(lc("MÚSICA", if music.title.is_empty() { "Música" } else if music.playing { "A tocar" } else { "Em pausa" }, lines, None, buttons));
+            kinds.push(LiveKind::Music);
+        }
+        if shown(View::Prs) {
+            let data = self.prs.with(|p| p.data.clone()).unwrap_or_default();
+            let mut lines: Vec<(String, bool)> = data.active.iter().filter(|p| !p.open_threads.is_empty()).map(|p| (format!("Corrigir · !{} {}", p.id, p.title), true)).collect();
+            pr_lines.extend(data.active.iter().filter(|p| !p.open_threads.is_empty()).map(|p| (p.key.clone(), true)));
+            lines.extend(data.to_review.iter().map(|p| (format!("Rever · !{} {}", p.id, p.title), false)));
+            pr_lines.extend(data.to_review.iter().map(|p| (p.key.clone(), false)));
+            let n = lines.len();
+            live.push(lc("PRS", "PRs abertos", lines, Some(n).filter(|n| *n > 0), vec!["Abrir PRs".into(), "Janela".into()]));
+            kinds.push(LiveKind::Prs);
+        }
+        let recent: Vec<(String, String)> = self.chats.with(|cs| {
+            let mut v: Vec<&chat::Chat> = cs.iter().collect();
+            v.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            v.into_iter().take(9).map(|c| (c.id.clone(), c.title.clone())).collect()
+        });
+        {
+            let n = recent.len();
+            let lines: Vec<(String, bool)> = recent.iter().map(|(_, t)| (t.clone(), false)).collect();
+            live.push(lc("CONVERSAS", "Conversas recentes", lines, Some(n).filter(|n| *n > 0), vec!["Nova conversa".into(), "Janela".into()]));
+            kinds.push(LiveKind::Chats);
+        }
+        {
+            let s = self.sysmon.snapshot();
+            let gb = |b: u64| b as f64 / 1_073_741_824.0;
+            let lines = vec![
+                (format!("CPU  {:.0} %", s.cpu), s.cpu > 85.0),
+                (format!("Memória  {:.1} / {:.1} GB", gb(s.mem_used), gb(s.mem_total)), false),
+                (format!("Disco livre  {:.0} / {:.0} GB", gb(s.disk_free), gb(s.disk_total)), false),
+            ];
+            let mut c = lc("SISTEMA", "Este computador", lines, None, Vec::new());
+            c.clickable = false;
+            live.push(c);
+            kinds.push(LiveKind::Sys);
+        }
+        {
+            let lines: Vec<(String, bool)> = match crate::assist::cached_forecast() {
+                Some(w) => {
+                    let mut v = vec![(format!("Agora {}° · {}", w.now.map(|n| n.to_string()).unwrap_or_else(|| "—".into()), w.desc), false)];
+                    if let (Some(max), Some(min)) = (w.max, w.min) {
+                        v.push((format!("Máxima {max}° · mínima {min}°"), false));
                     }
-                    let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-                    if fullscreen_button(ui, full, acc).on_hover_text(if full { "Sair do ecrã inteiro (F11 ou Esc)" } else { "Ecrã inteiro (F11)" }).clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                    if let Some(r) = w.rain {
+                        v.push((format!("Probabilidade de chuva {r} %"), r >= 60));
                     }
-                });
-                // Agenda is a small button before "Atualizar", not a menu entry.
-                ui.horizontal(|ui| {
-                    if ui_kit::button(ui, "Agenda", self.view == View::Agenda, acc).on_hover_text("A tua semana, como no Teams").clicked() {
-                        self.view = View::Agenda;
-                    }
-                    if dev && ui_kit::button(ui, "Atualizar", false, acc).clicked() {
-                        board.refresh();
-                    }
-                });
-                update_box(ui, acc);
-                if dev {
-                    let status = if b.loading {
-                        "A atualizar…".to_owned()
-                    } else {
-                        match b.fetched_at {
-                            Some(at) => {
-                                let m = at.elapsed().as_secs() / 60;
-                                if m == 0 { "Atualizado agora mesmo".into() } else { format!("Atualizado há {m} min") }
-                            }
-                            None => "Sem dados".into(),
-                        }
-                    };
-                    ui.label(RichText::new(status).monospace().size(11.0).color(theme::FAINT));
+                    v
                 }
-                hotkey_note(ui);
-                ui.min_rect().height()
-            });
-            // Content height of the bottom part, for the menu's height on the next frame.
-            let h = bottom.inner;
-            if (h - bottom_h).abs() > 0.5 {
-                ui.ctx().data_mut(|m| m.insert_temp(bottom_id, h));
+                None => vec![("Sem previsão por agora.".to_owned(), false)],
+            };
+            let place = crate::assist::cached_forecast().map(|w| w.place).unwrap_or_else(|| "Tempo".into());
+            live.push(lc("CLIMA", &place, lines, None, Vec::new()));
+            kinds.push(LiveKind::Weather);
+        }
+        let notes = notify::entries();
+        {
+            let unread = notify::unread();
+            let lines: Vec<(String, bool)> = notes.iter().take(9).map(|e| (if e.body.is_empty() { e.title.clone() } else { format!("{} · {}", e.title, e.body) }, !e.read)).collect();
+            live.push(lc("AVISOS", "Notificações", lines, Some(unread).filter(|n| *n > 0), vec!["Marcar lidas".into(), "Limpar".into(), "Janela".into()]));
+            kinds.push(LiveKind::Notices);
+        }
+        {
+            let ev = agenda::today_all(&self.agenda);
+            let lines: Vec<(String, bool)> = ev.iter().map(|e| (format!("{} {}", if e.all_day { "Dia todo".to_owned() } else { e.start_at().map(|s| s.format("%H:%M").to_string()).unwrap_or_default() }, e.subject), false)).collect();
+            let n = lines.len();
+            live.push(lc("AGENDA", "Agenda de hoje", lines, Some(n).filter(|n| *n > 0), vec!["Abrir agenda".into(), "Janela".into()]));
+            kinds.push(LiveKind::Agenda);
+        }
+        // The weather card only exists for the briefing; during it only the cards already announced are there.
+        let mut caption: Option<String> = None;
+        let mut brief_front: Option<usize> = None;
+        let mut order: Vec<usize> = (0..live.len()).filter(|i| kinds[*i] != LiveKind::Weather).collect();
+        let mut ats: Vec<Option<f32>> = Vec::new();
+        let mut finished = false;
+        if let Some(b) = &mut self.brief {
+            let i = b.idx.load(std::sync::atomic::Ordering::SeqCst);
+            if i >= b.steps.len() {
+                finished = true;
+            } else {
+                for j in 0..=i {
+                    b.seen[j].get_or_insert(now);
+                }
+                caption = Some(b.steps[i].1.clone());
+                order.clear();
+                for k in [LiveKind::Weather, LiveKind::Music, LiveKind::Tasks, LiveKind::Prs, LiveKind::Agenda] {
+                    let Some(step) = b.steps.iter().position(|s| s.0 == Some(k)).filter(|s| *s <= i) else { continue };
+                    let Some(pos) = kinds.iter().position(|x| *x == k) else { continue };
+                    order.push(pos);
+                    ats.push(b.seen[step].map(|t| (now - t) as f32));
+                    if b.steps[i].0 == Some(k) {
+                        brief_front = Some(order.len() - 1);
+                    }
+                }
                 ui.ctx().request_repaint();
             }
-        });
-        if talk {
-            // While a spoken conversation is on, it stops it; otherwise it opens the free conversation to write in
-            // (the microphone button is inside it).
-            if voice_on {
-                self.voice.toggle();
-            } else {
-                self.view = View::Jarvis;
+        }
+        if finished {
+            self.brief = None;
+        }
+        let in_brief = caption.is_some();
+        let mut slots: Vec<Option<hud::LiveCard>> = live.into_iter().map(Some).collect();
+        let (mut live, mut kinds2): (Vec<hud::LiveCard>, Vec<LiveKind>) = (Vec::new(), Vec::new());
+        for (n, pos) in order.iter().enumerate() {
+            if let Some(mut c) = slots[*pos].take() {
+                if in_brief {
+                    c.at = ats.get(n).copied().flatten();
+                }
+                live.push(c);
+                kinds2.push(kinds[*pos]);
+            }
+        }
+        let kinds = kinds2;
+        let status = if in_brief { "FALANDO".to_owned() } else { status };
+        let shown_front = if in_brief { brief_front } else { self.front };
+        let since = (now - self.section_at) as f32;
+        let out = hud::row_home(ui, acc, self.reactor_phase, since, self.energy, &status, &greeting, &sub, &cards, &live, shown_front, &self.sysmon.snapshot(), caption.as_deref());
+        if let Some(f) = out.front.filter(|_| !in_brief) {
+            self.front = f;
+        }
+        // A line of a card at the front: a task goes to "Começar", a PR to review opens its review, the rest open the page.
+        if let Some((i, li)) = out.line {
+            match kinds[i] {
+                LiveKind::Tasks => match task_ids.get(li) {
+                    Some(id) if dev => self.start_item(*id),
+                    _ => self.view = View::Tasks,
+                },
+                LiveKind::Prs => match pr_lines.get(li) {
+                    Some((key, false)) => self.review_pr(key),
+                    _ => self.view = View::Prs,
+                },
+                LiveKind::Agenda => self.view = View::Agenda,
+                LiveKind::Music | LiveKind::Sys | LiveKind::Weather => {}
+                LiveKind::Chats => {
+                    if let Some((id, _)) = recent.get(li) {
+                        self.chat_ui.selected = Some(id.clone());
+                        self.view = View::Jarvis;
+                    }
+                }
+                LiveKind::Notices => {
+                    if let Some(e) = notes.get(li) {
+                        notify::mark_read(e.id);
+                        post(notify::event_of(&e.target));
+                    }
+                }
+            }
+        }
+        if let Some((i, b)) = out.button {
+            match kinds[i] {
+                LiveKind::Tasks => {
+                    let v = if dev { View::Work } else { View::Tasks };
+                    if b == 0 {
+                        self.view = v;
+                    } else if !self.popped.contains(&v) {
+                        self.popped.push(v);
+                    }
+                }
+                LiveKind::Prs => {
+                    if b == 0 {
+                        self.view = View::Prs;
+                    } else if !self.popped.contains(&View::Prs) {
+                        self.popped.push(View::Prs);
+                    }
+                }
+                LiveKind::Agenda => {
+                    if b == 0 {
+                        self.view = View::Agenda;
+                    } else if !self.popped.contains(&View::Agenda) {
+                        self.popped.push(View::Agenda);
+                    }
+                }
+                LiveKind::Sys | LiveKind::Weather => {}
+                LiveKind::Chats => {
+                    if b == 0 {
+                        self.chat_ui.selected = Some(self.chats.create(None, None, None));
+                        self.view = View::Jarvis;
+                    } else if !self.popped.contains(&View::Jarvis) {
+                        self.popped.push(View::Jarvis);
+                    }
+                }
+                LiveKind::Notices => match b {
+                    0 => notify::mark_all_read(),
+                    1 => notify::clear(),
+                    _ => {
+                        self.notif_open = true;
+                        self.notif_focus = true;
+                    }
+                },
+                LiveKind::Music => {
+                    let idle = music.title.is_empty();
+                    let fixed = if idle { 2 } else { 3 };
+                    if b >= fixed {
+                        if let Some((_, link)) = favs.get(b - fixed) {
+                            crate::brain::open(link);
+                        }
+                    } else if idle {
+                        crate::music::open_app(if b == 0 { "spotify" } else { "apple" });
+                    } else {
+                        self.music.send(match b {
+                            0 => crate::music::Cmd::Previous,
+                            1 => crate::music::Cmd::Toggle,
+                            _ => crate::music::Cmd::Next,
+                        });
+                    }
+                }
+            }
+        }
+        if out.talk {
+            self.talk();
+        }
+        if let Some(i) = out.clicked {
+            match targets[i] {
+                Target::Back => {
+                    if self.section.is_some() {
+                        self.section = None;
+                    } else {
+                        self.more = false;
+                    }
+                    self.section_at = now;
+                }
+                Target::More => {
+                    self.more = true;
+                    self.section = None;
+                    self.section_at = now;
+                }
+                Target::Section(v) => {
+                    self.section = Some(v);
+                    self.section_at = now;
+                }
+                Target::Go(v) => self.view = v,
+                Target::Weather => {}
+                Target::Briefing => self.start_briefing(&ui.ctx().clone()),
+                Target::Notifications => {
+                    self.notif_open = true;
+                    self.notif_focus = true;
+                }
             }
         }
     }
 
     fn content(&mut self, ui: &mut Ui, acc: theme::Accent) {
+        if self.view == View::Briefing {
+            self.home_screen(ui, acc);
+            return;
+        }
         let (title, sub) = match self.view {
-            View::Today => ("Hoje", ""),
+            View::Today | View::Briefing => ("Hoje", ""),
             View::Agenda => ("Agenda", "A tua semana do Outlook, como no Teams. Clica numa reunião para os detalhes e para entrar no Teams."),
             View::Tasks => ("Pessoais", "A tua lista pessoal e o que vem do Notion."),
             View::Work => ("Tarefas", "O board numa página: o que tens em Refined, o que estás a fazer, o que está livre para pegar, revisão e QA e as horas do sprint."),
@@ -1211,6 +1831,39 @@ impl JarvisApp {
     }
 
     /// Each open conversation in its own OS window (egui immediate viewport).
+    /// The title of a page, for its window.
+    fn view_title(&self, v: View) -> String {
+        match v {
+            View::Pack(i) => crate::profile::pack_tabs().get(i).map(|t| t.title.clone()).unwrap_or_else(|| "Equipa".into()),
+            View::Jarvis => "Falar com o Jarvis".into(),
+            View::Agenda => "Agenda".into(),
+            View::Settings => "Definições".into(),
+            _ => NAV.iter().find(|(x, _)| *x == v).map(|(_, l)| (*l).to_owned()).unwrap_or_else(|| "Jarvis".into()),
+        }
+    }
+
+    /// Pages popped out of the orb: each one in a window of its own (any number at once), with the same content.
+    fn page_windows(&mut self, ctx: &egui::Context, acc: theme::Accent) {
+        let mut closed: Vec<View> = Vec::new();
+        for v in self.popped.clone() {
+            let builder = egui::ViewportBuilder::default().with_title(format!("Jarvis · {}", self.view_title(v))).with_inner_size([980.0, 820.0]).with_min_inner_size([420.0, 360.0]);
+            let vid = egui::ViewportId::from_hash_of(("page-window", format!("{v:?}")));
+            ctx.show_viewport_immediate(vid, builder, |ui, _| {
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    closed.push(v);
+                }
+                egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(20))).show(ui, |ui| {
+                    paint_grid(ui, acc);
+                    // The page draws whatever `self.view` says: point it at this window's page for the call.
+                    let keep = std::mem::replace(&mut self.view, v);
+                    self.content(ui, acc);
+                    self.view = keep;
+                });
+            });
+        }
+        self.popped.retain(|v| !closed.contains(v));
+    }
+
     fn chat_windows(&mut self, ctx: &egui::Context, acc: theme::Accent) {
         let chats = self.chats.clone();
         let mut closed = Vec::new();
@@ -1233,6 +1886,7 @@ impl JarvisApp {
                     closed.push(wid.clone());
                 }
                 egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(18))).show(ui, |ui| {
+                    paint_grid(ui, acc);
                     chats.with(|cs| {
                         if let Some(c) = cs.iter().find(|c| c.id == wid) {
                             acts.extend(chat_view::conversation(ui, c, chat_ui, acc, true));
@@ -1596,14 +2250,12 @@ fn update_box(ui: &mut Ui, acc: theme::Accent) {
         State::Downloading { version } => (format!("A instalar a {version}…"), false),
         _ => return,
     };
-    ui.add_space(6.0);
     Frame::new()
         .fill(theme::alpha(acc.main, 0.12))
         .stroke(Stroke::new(1.0, theme::alpha(acc.main, 0.45)))
         .corner_radius(CornerRadius::same(theme::R_SM))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(text).small().color(theme::BRIGHT));
                 if button {
@@ -1618,71 +2270,13 @@ fn update_box(ui: &mut Ui, acc: theme::Accent) {
         });
 }
 
-fn sprint_box(ui: &mut Ui, d: &crate::azdo::Dashboard, acc: theme::Accent) {
-    let start = ui_kit::parse(&d.sprint.start);
-    let finish = ui_kit::parse(&d.sprint.finish);
-    let now = chrono::Local::now();
-    let (pct, left) = match (start, finish) {
-        (Some(s), Some(f)) => {
-            let total = (f - s).num_seconds() as f32 + 86400.0;
-            (((now - s).num_seconds() as f32 / total).clamp(0.0, 1.0), (f.date_naive() - now.date_naive()).num_days().max(0))
-        }
-        _ => (0.0, 0),
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(d.sprint.name.to_string()).font(ui_kit::display(13.0)).color(acc.light));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(if left == 0 { "último dia".to_owned() } else { format!("{left} {}", if left == 1 { "dia" } else { "dias" }) }).monospace().size(12.0));
-        });
-    });
-    // Segmented bar; it fills up to today when the sprint first shows, and the leading segment breathes.
-    let shown = motion::tween(ui.ctx(), egui::Id::unique("sprint-fill"), pct, 1.1, 0.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-    let p = ui.painter();
-    let edge = rect.left() + rect.width() * shown;
-    let pulse = if motion::reduced() { 1.0 } else { 0.65 + 0.35 * (motion::now(ui.ctx()) as f32 * 2.4).sin().abs() };
-    p.rect_filled(rect, CornerRadius::same(theme::R_PILL), Color32::from_white_alpha(18));
-    let fill = Rect::from_min_max(rect.min, pos2(edge.max(rect.left() + 6.0), rect.bottom()));
-    p.rect_filled(fill, CornerRadius::same(theme::R_PILL), theme::mix(acc.main, acc.light, if motion::reduced() { 0.0 } else { pulse * 0.35 }));
-    ui.label(RichText::new(format!("{} – {}", ui_kit::short_date(&d.sprint.start), ui_kit::short_date(&d.sprint.finish))).monospace().size(11.0).color(theme::MUTED));
-}
 
 /// One sidebar entry. The active highlight is drawn by the sidebar (it slides between entries); here only the hover
 /// wash, the diamond, the label and the badges.
-fn nav_item(ui: &mut Ui, label: &str, active: bool, count: Option<usize>, alert: bool, acc: theme::Accent) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    let p = ui.painter();
-    let h = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("nav-hover"), resp.hovered() && !active, 0.15, egui::emath::easing::cubic_out);
-    if h > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(theme::R_SM), Color32::from_white_alpha((10.0 * h) as u8));
-    }
-    let on = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("nav-active"), active, 0.22, egui::emath::easing::cubic_out);
-    // A small bar on the left marks the open section; the rest is quiet text.
-    if on > 0.01 {
-        let bar = Rect::from_min_size(pos2(rect.left() + 2.0, rect.center().y - 8.0 * on), vec2(3.0, 16.0 * on));
-        p.rect_filled(bar, CornerRadius::same(2), acc.main);
-    }
-    p.text(pos2(rect.left() + 16.0 + 2.0 * h, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.5, egui::FontFamily::Proportional), theme::mix(theme::MUTED, theme::BRIGHT, on.max(h * 0.7)));
-    let mut right = rect.right() - 10.0;
-    if let Some(n) = count {
-        let text = n.to_string();
-        let w = 16.0 + 7.0 * text.len() as f32;
-        let badge = Rect::from_min_size(pos2(right - w, rect.center().y - 9.0), vec2(w, 18.0));
-        p.rect_filled(badge, CornerRadius::same(theme::R_PILL), theme::mix(Color32::from_white_alpha(16), theme::alpha(acc.main, 0.25), on));
-        p.text(badge.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::new(11.5, egui::FontFamily::Proportional), theme::mix(theme::TEXT, acc.light, on));
-        right = badge.left() - 8.0;
-    }
-    if alert {
-        let c = pos2(right - 4.0, rect.center().y);
-        let k = if motion::reduced() { 3.5 } else { 3.2 + 0.6 * (motion::now(ui.ctx()) as f32 * 3.0).sin().abs() };
-        p.circle_filled(c, k, theme::AMBER);
-    }
-    resp
-}
 
 /// The blueprint grid, plus a faint scan line that sweeps down every few seconds (HUD life, nothing to read).
-fn paint_grid(_ui: &Ui, _acc: theme::Accent) {
-    // The blueprint grid and the scan line are gone: the background is a plain surface.
+fn paint_grid(ui: &Ui, acc: theme::Accent) {
+    crate::hud::page_backdrop(&ui.painter().with_clip_rect(ui.max_rect()), ui.max_rect(), acc);
 }
 
 fn paint_ticks(ui: &mut Ui, _acc: theme::Accent) {
@@ -1729,39 +2323,6 @@ struct StartChoice {
 
 /// The way into voice: a microphone and "Falar com o Jarvis"; while a spoken conversation is on, it pulses green and
 /// stops it.
-fn voice_button(ui: &mut Ui, on: bool, acc: theme::Accent) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    let h = motion::hover(ui, &resp);
-    let p = ui.painter();
-    let t = motion::now(ui.ctx()) as f32;
-    let color = if on { theme::GREEN } else { acc.main };
-    let pulse = if on && !motion::reduced() { 0.5 + 0.5 * (t * 3.0).sin().abs() } else { 0.0 };
-    p.rect(
-        rect,
-        CornerRadius::same(theme::R_SM),
-        theme::alpha(color, 0.10 + 0.08 * h + 0.06 * pulse),
-        Stroke::new(1.0, theme::alpha(color, 0.30 + 0.35 * h + 0.35 * pulse)),
-        StrokeKind::Inside,
-    );
-    // Microphone: capsule, cradle and stand.
-    let c = pos2(rect.left() + 22.0, rect.center().y - 2.0);
-    let cap = Rect::from_center_size(c - vec2(0.0, 3.0), vec2(8.0, 13.0));
-    p.rect_filled(cap, CornerRadius::same(theme::R_SM), color);
-    motion::arc(p, c - vec2(0.0, 2.0), 7.0, 0.0, std::f32::consts::PI, Stroke::new(1.6, color));
-    p.line_segment([c + vec2(0.0, 5.0), c + vec2(0.0, 9.0)], Stroke::new(1.6, color));
-    p.line_segment([c + vec2(-4.0, 9.0), c + vec2(4.0, 9.0)], Stroke::new(1.6, color));
-    if on {
-        ui.ctx().request_repaint();
-    }
-    p.text(
-        pos2(rect.left() + 40.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        if on { "A ouvir · parar" } else { "Falar com o Jarvis" },
-        egui::FontId::new(14.0, egui::FontFamily::Proportional),
-        theme::mix(theme::TEXT, theme::BRIGHT, h),
-    );
-    resp.on_hover_text(if on { "Terminar a conversa por voz" } else { "Abre a conversa livre: escreve ou, lá dentro, fala por voz. Ctrl+Alt+J fala logo." })
-}
 
 /// Puts `"model": "<model>"` in the worktree's .claude/settings.local.json (usually git-ignored), keeping whatever
 /// else is there, so a Claude Code session opened in that folder starts on that model.
